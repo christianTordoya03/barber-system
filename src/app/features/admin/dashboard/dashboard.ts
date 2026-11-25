@@ -97,6 +97,8 @@ export class DashboardComponent implements OnInit, OnDestroy {
     return `${day}/${month}/${year}`;
   }
 
+  private readonly VIPS_50 = ['cesar', 'isaac', 'jefferson', 'jose', 'eduardo', 'axel'];
+
   private parseDateStr(fechaStr: string) {
     const match = fechaStr.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
     if (match) return { day: match[1].padStart(2, '0'), month: match[2].padStart(2, '0'), year: match[3] };
@@ -122,6 +124,56 @@ export class DashboardComponent implements OnInit, OnDestroy {
     if (timePart.toLowerCase().includes('a') && hours === 12) hours = 0;
 
     return (hours * 60) + minutes;
+  }
+
+  private obtenerRangoSemanaActualVal(): { inicioVal: number; finVal: number } {
+    const d = new Date();
+    const dia = d.getDay() === 0 ? 7 : d.getDay(); // Domingo = 7
+
+    const lunes = new Date(d);
+    lunes.setDate(d.getDate() - dia + 1);
+
+    const domingo = new Date(lunes);
+    domingo.setDate(lunes.getDate() + 6);
+
+    const aNumero = (fecha: Date) =>
+      parseInt(
+        `${fecha.getFullYear()}${(fecha.getMonth() + 1).toString().padStart(2, '0')}${fecha.getDate().toString().padStart(2, '0')}`,
+        10
+      );
+
+    return { inicioVal: aNumero(lunes), finVal: aNumero(domingo) };
+  }
+
+  private totalSemanalPorBarbero = computed(() => {
+    const { inicioVal, finVal } = this.obtenerRangoSemanaActualVal();
+    const totales = new Map<string, number>();
+
+    for (const t of this.turnosService.turnos()) {
+      if (t.estado !== 'completed' && t.estado !== 'finished') continue;
+      if (!t.fecha || !t.barbero) continue;
+
+      const fechaVal = this.getValorFecha(t.fecha);
+      if (fechaVal >= inicioVal && fechaVal <= finVal) {
+        const key = t.barbero.trim().toLowerCase();
+        totales.set(key, (totales.get(key) || 0) + (Number(t.monto) || 0));
+      }
+    }
+
+    return totales;
+  });
+
+  private obtenerPorcentajeBarbero(nombreBarbero: string): number {
+    const nombreMin = (nombreBarbero || '').trim().toLowerCase();
+
+    // 1. Barberos VIP: siempre 50% (ignora lo que diga la columna comision en BD)
+    if (this.VIPS_50.some(vip => nombreMin.includes(vip))) {
+      return 50;
+    }
+
+    // 2. Resto de barberos: regla de meta semanal S/ 1,200
+    const acumuladoSemana = this.totalSemanalPorBarbero().get(nombreMin) || 0;
+    return acumuladoSemana >= 1200 ? 50 : 45;
   }
 
   formatearFechaCard(fechaStr: string): string {
@@ -229,16 +281,21 @@ export class DashboardComponent implements OnInit, OnDestroy {
     return this.ultimosMovimientos().filter(t => t.barbero === barberoFiltro);
   });
 
-  dineroEnCaja = computed(() => this.turnosParaMetricas().filter(t => t.estado === 'completed').reduce((total, turno) => total + (turno.monto || 0), 0));
+  dineroEnCaja = computed(() =>
+    this.turnosParaMetricas()
+      .filter(t => t.estado === 'completed')
+      .reduce((total, turno) => total + (Number(turno.monto) || 0), 0)
+  );
 
-  cortesRealizados = computed(() => this.turnosParaMetricas().filter(t => t.estado === 'completed').length);
+  cortesRealizados = computed(() =>
+    this.turnosParaMetricas().filter(t => t.estado === 'completed').length
+  );
 
   comisionesAPagar = computed(() => {
     const completados = this.turnosParaMetricas().filter(t => t.estado === 'completed');
     return completados.reduce((total, turno) => {
-      const b = this.barberos().find(x => x.nombre === turno.barbero);
-      const porcentaje = b?.comision || 50;
-      return total + ((turno.monto || 0) * (porcentaje / 100));
+      const porcentaje = this.obtenerPorcentajeBarbero(turno.barbero);
+      return total + ((Number(turno.monto) || 0) * (porcentaje / 100));
     }, 0);
   });
 

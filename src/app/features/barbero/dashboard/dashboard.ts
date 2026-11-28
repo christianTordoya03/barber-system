@@ -170,7 +170,7 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
 
   esExcepcionVIP = computed(() => {
     const nombreMin = this.nombreCompleto().toLowerCase();
-    const vips = ['cesar', 'isaac', 'jefferson', 'jose', 'eduardo', 'axel'];
+    const vips = ['cesar', 'isaac', 'jefferson', 'jose', 'eduardo', 'axel', 'willder', 'wilder'];
     return vips.some(vip => nombreMin.includes(vip));
   });
 

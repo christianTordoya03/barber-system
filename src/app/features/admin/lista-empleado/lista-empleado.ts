@@ -31,7 +31,7 @@ export class ListaEmpleadoComponent implements OnInit {
   fechaFin = signal<string>(this.hoyStrHtml);
   nombreEmpleadoReporte = signal<string>('');
 
-  barberos = computed(() => this.staffService.empleados().filter(e => e.rol === 'barbero'));
+  barberos = computed(() => this.staffService.empleados().filter(e => e.rol === 'barbero' && e.activo));
 
   filtroAplicado = signal({
     empleado: '',
@@ -72,7 +72,7 @@ export class ListaEmpleadoComponent implements OnInit {
 
       // EXCEPCIÓN VIP: Lista de barberos con 50% fijo
       const nombreMin = barbero.nombre.toLowerCase();
-      const vips = ['cesar', 'isaac', 'jefferson', 'jose', 'eduardo', 'axel'];
+      const vips = ['cesar', 'isaac', 'jefferson', 'jose', 'eduardo', 'axel', 'willder', 'wilder'];
       const esVIP = vips.some(vip => nombreMin.includes(vip));
       
       const alcanzoMeta = totalGenerado >= 1200;
@@ -163,7 +163,7 @@ export class ListaEmpleadoComponent implements OnInit {
   totalGeneradoEmpleado = computed(() => this.turnosEmpleado().reduce((acc, t) => acc + Number(t.monto), 0));
   porcentajeComisionEmpleado = computed(() => {
     const empleado = this.filtroAplicado().empleado.toLowerCase();
-    const vips = ['cesar', 'isaac', 'jefferson', 'jose', 'eduardo', 'axel'];
+    const vips = ['cesar', 'isaac', 'jefferson', 'jose', 'eduardo', 'axel', 'willder', 'wilder'];
     if (vips.some(vip => empleado.includes(vip))) {
       return 50; 
     }

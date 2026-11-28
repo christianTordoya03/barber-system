@@ -28,7 +28,7 @@ export class OrdenAtencionComponent {
   estadoOriginal: string = 'descanso';
 
   barberosOrdenados = computed(() => {
-    let lista = [...this.staffService.empleados().filter(e => e.rol === 'barbero')];
+    let lista = [...this.staffService.empleados().filter(e => e.rol === 'barbero' && e.activo)];
     return lista.sort((a, b) => {
       const getPriority = (estado?: string) => {
          if (estado === 'disponible') return 1;

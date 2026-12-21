@@ -2,38 +2,60 @@ import { inject } from '@angular/core';
 import { CanActivateFn, Router } from '@angular/router';
 import { SupabaseService } from '../supabase/supabase';
 
-export const authGuard: CanActivateFn = async (route, state) => {
+export const authGuard: CanActivateFn = async (_route, state) => {
   const supabase = inject(SupabaseService);
   const router = inject(Router);
 
-  // Verificamos si hay una sesión válida
-  const { data: { session } } = await supabase.client.auth.getSession();
+  try {
+    const { data: { session } } = await supabase.client.auth.getSession();
 
-  if (!session) {
-    router.navigate(['/login']); // Sin sesión, al login
-    return false;
-  }
+    if (!session?.user?.email) {
+      router.navigate(['/login']);
+      return false;
+    }
 
-  // Consultar directamente el rol a la base de datos
-  const { data: empleado } = await supabase.client
-    .from('empleados')
-    .select('rol')
-    .eq('email', session.user.email)
-    .maybeSingle();
+    const cacheKey = `rol_cache_${session.user.email.toLowerCase()}`;
+    let rol: string | undefined;
 
-  const rol = empleado?.rol?.toLowerCase(); // Forzar minúsculas para seguridad
-  const urlDestino = state.url;
+    const { data: empleado, error } = await supabase.client
+      .from('empleados')
+      .select('rol, activo')
+      .eq('email', session.user.email)
+      .maybeSingle();
 
-  // Bloquear accesos cruzados (Barbero queriendo entrar a Admin y viceversa)
-  if (urlDestino.includes('/admin') && rol !== 'admin' && rol !== 'recepcion') {
-    router.navigate(['/login']); 
-    return false;
-  }
+    if (!error) {
+      if (empleado && empleado.activo === false) {
+        sessionStorage.removeItem(cacheKey);
+        await supabase.client.auth.signOut();
+        router.navigate(['/login']);
+        return false;
+      }
+      rol = empleado?.rol?.toLowerCase();
+      if (rol) {
+        sessionStorage.setItem(cacheKey, rol);
+      } else {
+        sessionStorage.removeItem(cacheKey);
+      }
+    } else {
+      // Microcorte de red al consultar empleados: usamos último rol validado en esta pestaña
+      rol = sessionStorage.getItem(cacheKey) || undefined;
+    }
 
-  if (urlDestino.includes('/barbero') && rol !== 'barbero') {
+    const urlDestino = state.url;
+
+    if (urlDestino.includes('/admin') && rol !== 'admin' && rol !== 'recepcion') {
+      router.navigate(['/login']);
+      return false;
+    }
+
+    if (urlDestino.includes('/barbero') && rol !== 'barbero') {
+      router.navigate(['/login']);
+      return false;
+    }
+
+    return true;
+  } catch {
     router.navigate(['/login']);
     return false;
   }
-
-  return true; // Si pasa las validaciones, lo dejamos entrar
 };

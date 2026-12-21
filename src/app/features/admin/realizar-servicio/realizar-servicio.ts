@@ -27,11 +27,38 @@ export class RealizarServicioComponent implements OnInit, OnDestroy {
   private router = inject(Router);
 
   isLoading = signal<boolean>(false);
-  confirmConfig = signal({ isOpen: false, title: '', message: '', type: 'danger' as 'danger' | 'info', confirmText: '', action: () => {} });
-  cerrarConfirmacion() { this.confirmConfig.update(c => ({ ...c, isOpen: false })); }
+  confirmConfig = signal({
+    isOpen: false,
+    title: '',
+    message: '',
+    type: 'danger' as 'danger' | 'info',
+    confirmText: '',
+    action: () => {},
+  });
+  cerrarConfirmacion() {
+    this.confirmConfig.update(c => ({ ...c, isOpen: false }));
+  }
 
-  barberos = computed(() => this.staffService.empleados().filter(e => e.rol === 'barbero' && e.activo));
+  barberos = computed(() =>
+    this.staffService.empleados().filter(e => e.rol === 'barbero' && e.activo)
+  );
   servicios = this.catalogoService.servicios;
+
+  private mismoBarbero(a?: string, b?: string): boolean {
+    return (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
+  }
+
+  private obtenerMinutos(fechaCompleta: string): number {
+    if (!fechaCompleta) return 0;
+    const timePart = fechaCompleta.includes(',') ? fechaCompleta.split(',')[1].trim() : '';
+    const match = timePart.match(/(\d{1,2}):(\d{2})/);
+    if (!match) return 0;
+    let hours = parseInt(match[1], 10);
+    const minutes = parseInt(match[2], 10);
+    if (timePart.toLowerCase().includes('p') && hours < 12) hours += 12;
+    if (timePart.toLowerCase().includes('a') && hours === 12) hours = 0;
+    return hours * 60 + minutes;
+  }
 
   // --- LÓGICA DEL BUSCADOR DE CLIENTES ---
   clientesDb = signal<any[]>([]);
@@ -39,12 +66,15 @@ export class RealizarServicioComponent implements OnInit, OnDestroy {
   showClientDropdown = signal<boolean>(false);
   clientesFiltrados = computed(() => {
     const query = this.clienteSearchTerm().toLowerCase().trim();
-    if (query.length < 2) return []; 
-    
-    return this.clientesDb().filter(c =>
-      (c.nombre || '').toLowerCase().includes(query) ||
-      (c.telefono || '').includes(query)
-    ).slice(0, 5); 
+    if (query.length < 2) return [];
+
+    return this.clientesDb()
+      .filter(
+        c =>
+          (c.nombre || '').toLowerCase().includes(query) ||
+          (c.telefono || '').includes(query)
+      )
+      .slice(0, 5);
   });
 
   hoyStrHtml = (() => {
@@ -59,7 +89,7 @@ export class RealizarServicioComponent implements OnInit, OnDestroy {
     servicioId: ['', Validators.required],
     fecha: [this.hoyStrHtml, Validators.required],
     hora: [this.horaActualStr, Validators.required],
-    iniciarInmediatamente: [false]
+    iniciarInmediatamente: [false],
   });
 
   barberoSeleccionadoId = signal<string>('');
@@ -69,10 +99,14 @@ export class RealizarServicioComponent implements OnInit, OnDestroy {
 
   async ngOnInit() {
     this.intervalId = setInterval(() => this.now.set(Date.now()), 10000);
-    
-    this.servicioForm.get('barberoId')?.valueChanges.subscribe(v => this.barberoSeleccionadoId.set(v));
-    this.servicioForm.get('fecha')?.valueChanges.subscribe(v => this.fechaSeleccionada.set(v));
-    
+
+    this.servicioForm
+      .get('barberoId')
+      ?.valueChanges.subscribe(v => this.barberoSeleccionadoId.set(v));
+    this.servicioForm
+      .get('fecha')
+      ?.valueChanges.subscribe(v => this.fechaSeleccionada.set(v));
+
     this.servicioForm.get('clienteNombre')?.valueChanges.subscribe(v => {
       this.clienteSearchTerm.set(v || '');
       this.showClientDropdown.set(true);
@@ -87,8 +121,12 @@ export class RealizarServicioComponent implements OnInit, OnDestroy {
 
   async cargarClientes() {
     try {
-      const { data, error } = await this.supabase.client.from('clientes').select('id, nombre, telefono');
-      if (data) this.clientesDb.set(data);
+      const bsId = await this.supabase.obtenerBarbershopId();
+      const { data, error } = await this.supabase.client
+        .from('clientes')
+        .select('id, nombre, telefono')
+        .eq('barbershop_id', bsId);
+      if (!error && data) this.clientesDb.set(data);
     } catch (error) {
       console.error('Error al cargar clientes:', error);
     }
@@ -106,14 +144,20 @@ export class RealizarServicioComponent implements OnInit, OnDestroy {
   // --- LÓGICA DE LA MINI-AGENDA ---
   private parseDateStr(fechaStr: string) {
     const match = fechaStr.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-    if (match) return { day: match[1].padStart(2, '0'), month: match[2].padStart(2, '0'), year: match[3] };
+    if (match) {
+      return {
+        day: match[1].padStart(2, '0'),
+        month: match[2].padStart(2, '0'),
+        year: match[3],
+      };
+    }
     return null;
   }
 
   extraerHora(fechaCompleta: string): string {
     if (!fechaCompleta.includes(',')) return '--:--';
-    const timePart = fechaCompleta.split(',')[1].trim(); 
-    
+    const timePart = fechaCompleta.split(',')[1].trim();
+
     const match = timePart.match(/(\d{1,2}):(\d{2})/);
     if (!match) return '--:--';
     let hours = parseInt(match[1], 10);
@@ -131,27 +175,28 @@ export class RealizarServicioComponent implements OnInit, OnDestroy {
   agendaDelDia = computed(() => {
     const bId = this.barberoSeleccionadoId();
     if (!bId) return [];
-    
+
     const barberoObj = this.barberos().find(b => b.id === Number(bId));
     if (!barberoObj) return [];
 
-    const fechaFiltro = this.fechaSeleccionada(); 
+    const fechaFiltro = this.fechaSeleccionada();
     if (!fechaFiltro) return [];
-    
+
     const [year, month, day] = fechaFiltro.split('-');
     const stringBusqueda = `${year}${month}${day}`;
 
-    return this.turnosService.turnos()
+    return this.turnosService
+      .turnos()
       .filter(t => {
-        if (t.barbero !== barberoObj.nombre) return false;
+        if (!this.mismoBarbero(t.barbero, barberoObj.nombre)) return false;
         if (t.estado !== 'pending' && t.estado !== 'in_progress') return false;
-        
+
         const d = this.parseDateStr(t.fecha);
         if (!d) return false;
-        
+
         return `${d.year}${d.month}${d.day}` === stringBusqueda;
       })
-      .sort((a, b) => this.extraerHora(a.fecha).localeCompare(this.extraerHora(b.fecha)));
+      .sort((a, b) => this.obtenerMinutos(a.fecha) - this.obtenerMinutos(b.fecha));
   });
 
   getDuracionServicio(nombreServicio: string): number {
@@ -161,9 +206,11 @@ export class RealizarServicioComponent implements OnInit, OnDestroy {
 
   getTiempoRestante(turno: Turno): string {
     if (turno.estado !== 'in_progress' || !turno.horaInicio) return '';
-    
+
     const duracionMinutos = this.getDuracionServicio(turno.servicio);
     const inicioMs = new Date(turno.horaInicio).getTime();
+    if (isNaN(inicioMs)) return '';
+
     const transcurridoMin = (this.now() - inicioMs) / 60000;
     const restante = duracionMinutos - transcurridoMin;
 
@@ -178,36 +225,44 @@ export class RealizarServicioComponent implements OnInit, OnDestroy {
     if (turno.estado !== 'in_progress' || !turno.horaInicio) return 0;
     const srv = this.servicios().find(s => s.nombre === turno.servicio);
     const duracionMinutos = srv?.duracion || 30;
-    
+
     const inicioMs = new Date(turno.horaInicio).getTime();
+    if (isNaN(inicioMs)) return 0;
+
     const transcurridoMin = (this.now() - inicioMs) / 60000;
-    
-    let prog = (transcurridoMin / duracionMinutos) * 100;
+
+    const prog = (transcurridoMin / duracionMinutos) * 100;
     return Math.min(Math.max(prog, 0), 100);
   }
 
-  // --- ACCIÓN PRINCIPAL (CORREGIDA A MODO PESIMISTA) ---
+  // --- ACCIÓN PRINCIPAL (MODO PESIMISTA + ANTI DOBLE CLIC) ---
   onSubmit(event?: Event) {
     if (event) event.preventDefault();
+    if (this.isLoading()) return;
     if (this.servicioForm.invalid) {
       this.servicioForm.markAllAsTouched();
       return;
     }
-    
+
     this.isLoading.set(true);
-    
+
     const formValues = this.servicioForm.getRawValue();
     const servicio = this.servicios().find(s => s.id === Number(formValues.servicioId));
     const barbero = this.barberos().find(b => b.id === Number(formValues.barberoId));
 
     const [year, month, day] = formValues.fecha.split('-');
     const [hour, minute] = formValues.hora.split(':');
-    const fechaObj = new Date(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute));
+    const fechaObj = new Date(
+      Number(year),
+      Number(month) - 1,
+      Number(day),
+      Number(hour),
+      Number(minute)
+    );
     const fechaLlegada = fechaObj.toLocaleString('es-PE');
-    
+
     const iniciarYa = formValues.iniciarInmediatamente;
 
-    // Función Pesimista (Espera confirmación de base de datos)
     const ejecutarGuardado = async () => {
       const nuevoTurno: Turno = {
         id: Date.now(),
@@ -217,34 +272,66 @@ export class RealizarServicioComponent implements OnInit, OnDestroy {
         monto: servicio?.precio || 0,
         estado: iniciarYa ? 'in_progress' : 'pending',
         horaInicio: iniciarYa ? new Date().toISOString() : undefined,
-        fecha: fechaLlegada, 
-        metodoPago: 'Pendiente'
+        fecha: fechaLlegada,
+        metodoPago: 'Pendiente',
       };
 
       try {
         const guardado = await this.turnosService.agregarTurno(nuevoTurno);
-        if (!guardado) throw new Error("Error al guardar en base de datos");
+        if (!guardado) throw new Error('Error al guardar en base de datos');
 
         if (iniciarYa && barbero) {
-          await this.staffService.actualizarEmpleado(barbero.id, { estado_asistencia: 'ocupado' });
+          try {
+            await this.staffService.actualizarEmpleado(barbero.id, {
+              estado_asistencia: 'ocupado',
+            });
+          } catch (errEstado) {
+            console.warn(
+              'Turno guardado, pero no se pudo actualizar estado del barbero:',
+              errEstado
+            );
+          }
         }
-        
-        this.toastService.show(iniciarYa ? '¡Turno iniciado con éxito!' : '¡Turno agendado con éxito!', 'success');
-        this.servicioForm.patchValue({ clienteNombre: '', servicioId: '', barberoId: '', iniciarInmediatamente: false });
-        this.barberoSeleccionadoId.set(''); 
+
+        this.toastService.show(
+          iniciarYa ? '¡Turno iniciado con éxito!' : '¡Turno agendado con éxito!',
+          'success'
+        );
+        this.servicioForm.patchValue({
+          clienteNombre: '',
+          servicioId: '',
+          barberoId: '',
+          iniciarInmediatamente: false,
+        });
+        this.barberoSeleccionadoId.set('');
         this.cerrarConfirmacion();
         this.router.navigate(['/admin/dashboard']);
-        
-      } catch (error) {
+      } catch (error: any) {
         console.error(error);
-        this.toastService.show('Error de red. El turno NO se guardó.', 'error');
+        if (error?.message === 'FUERA_DE_HORARIO') {
+          this.toastService.show(
+            'Fuera de horario permitido para turnos de hoy (11:30 PM - 6:00 AM).',
+            'error'
+          );
+        } else if (error?.message === 'OFFLINE' || error?.message === 'TIMEOUT') {
+          this.toastService.show(
+            'Microcorte de internet. Verifica tu conexión e intenta de nuevo.',
+            'error'
+          );
+        } else {
+          this.toastService.show('Error de red. El turno NO se guardó.', 'error');
+        }
       } finally {
         this.isLoading.set(false);
       }
     };
 
     if (iniciarYa && barbero) {
-      const tieneEnCurso = this.turnosService.turnos().some(t => t.barbero === barbero.nombre && t.estado === 'in_progress');
+      const tieneEnCurso = this.turnosService
+        .turnos()
+        .some(
+          t => this.mismoBarbero(t.barbero, barbero.nombre) && t.estado === 'in_progress'
+        );
       if (tieneEnCurso) {
         this.isLoading.set(false);
         this.confirmConfig.set({
@@ -256,9 +343,9 @@ export class RealizarServicioComponent implements OnInit, OnDestroy {
           action: () => {
             this.isLoading.set(true);
             ejecutarGuardado();
-          }
+          },
         });
-        return; 
+        return;
       }
     }
 

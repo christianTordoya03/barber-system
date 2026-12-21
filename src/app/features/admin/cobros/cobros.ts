@@ -29,6 +29,10 @@ export class CobrosComponent implements OnInit, OnDestroy {
   barberos = computed(() => this.staffService.empleados().filter(e => e.rol === 'barbero' && e.activo));
   servicios = this.catalogoService.servicios;
   esAdmin = signal<boolean>(false);
+  isProcesandoCobro = signal<boolean>(false);
+  private mismoBarbero(a?: string, b?: string): boolean {
+    return (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
+  }
   clienteAsociado = signal<any>(null);
 
   hoyStr = signal<string>(this.formatDateToDDMMYYYY(new Date()));
@@ -50,15 +54,8 @@ export class CobrosComponent implements OnInit, OnDestroy {
       }
     }, 10000);
 
-    const { data: { user } } = await this.supabase.client.auth.getUser();
-    if (user) {
-      const { data } = await this.supabase.client
-        .from('empleados')
-        .select('rol')
-        .eq('email', user.email)
-        .maybeSingle();
-      this.esAdmin.set(data?.rol?.toLowerCase() === 'admin');
-    }
+    const rol = await this.supabase.obtenerRolActual();
+    this.esAdmin.set(rol === 'admin');
   }
 
   ngOnDestroy() {
@@ -319,29 +316,50 @@ export class CobrosComponent implements OnInit, OnDestroy {
     const turno = this.turnosService.turnos().find(t => t.id === id);
     if (!turno) return;
 
-    const tieneEnCurso = this.turnosService.turnos().some(t => t.barbero === turno.barbero && t.estado === 'in_progress' && t.id !== id);
+    const tieneEnCurso = this.turnosService.turnos().some(
+      t => this.mismoBarbero(t.barbero, turno.barbero) && t.estado === 'in_progress' && t.id !== id
+    );
 
-    const ejecutarInicio = () => {
-      this.turnosService.actualizarTurno(id, { estado: 'in_progress', horaInicio: new Date().toISOString() });
-      const barberoObj = this.staffService.empleados().find(e => e.nombre === turno.barbero);
-      if (barberoObj) this.staffService.actualizarEmpleado(barberoObj.id, { estado_asistencia: 'ocupado' });
-      this.toastService.show(`Servicio de ${turno.barbero} iniciado.`);
-      this.cerrarConfirmacion(); 
+    const ejecutarInicio = async () => {
+      try {
+        await this.turnosService.actualizarTurno(id, {
+          estado: 'in_progress',
+          horaInicio: new Date().toISOString(),
+        });
+        const barberoObj = this.staffService.empleados().find(e => this.mismoBarbero(e.nombre, turno.barbero));
+        if (barberoObj) {
+          await this.staffService.actualizarEmpleado(barberoObj.id, { estado_asistencia: 'ocupado' });
+        }
+        this.toastService.show(`Servicio de ${turno.barbero} iniciado.`, 'success');
+      } catch (error) {
+        console.error('Error al iniciar turno:', error);
+        this.toastService.show('Error de conexión al iniciar el turno.', 'error');
+      } finally {
+        this.cerrarConfirmacion();
+      }
     };
 
     if (tieneEnCurso) {
-      this.confirmConfig.set({ isOpen: true, title: 'Barbero Ocupado', message: `El barbero ${turno.barbero} ya tiene un servicio en curso. ¿Estás seguro de iniciar otro al mismo tiempo?`, type: 'info', confirmText: 'Sí, Iniciar de todos modos', action: ejecutarInicio });
+      this.confirmConfig.set({
+        isOpen: true,
+        title: 'Barbero Ocupado',
+        message: `El barbero ${turno.barbero} ya tiene un servicio en curso. ¿Estás seguro de iniciar otro al mismo tiempo?`,
+        type: 'info',
+        confirmText: 'Sí, Iniciar de todos modos',
+        action: ejecutarInicio,
+      });
     } else {
       ejecutarInicio();
     }
   }
 
   async realizarCobro() {
-    if (this.cobroForm.invalid) { 
-      this.cobroForm.markAllAsTouched(); 
-      return; 
+    if (this.isProcesandoCobro()) return;
+    if (this.cobroForm.invalid) {
+      this.cobroForm.markAllAsTouched();
+      return;
     }
-    
+
     const formVals = this.cobroForm.getRawValue();
     let formaPagoFinal = formVals.formaPago;
 
@@ -356,66 +374,62 @@ export class CobrosComponent implements OnInit, OnDestroy {
 
     const turnoId = Number(formVals.turnoId);
     const turno = this.turnosService.turnos().find(t => t.id === turnoId);
+    this.isProcesandoCobro.set(true);
 
     try {
-      // --- 1. EL ESCUDO: GUARDADO SEGURO (Primero en la nube) ---
       const fechaActual = new Date().toLocaleString('es-PE');
-      
-      const { error } = await this.supabase.client
-        .from('turnos')
-        .update({ 
-          estado: 'completed', 
-          fecha: fechaActual, 
-          metodoPago: formaPagoFinal 
-        })
-        .eq('id', turnoId);
 
-      // Si falla el internet o la sesión, lanzará el error y saltará al 'catch'
-      if (error) throw error; 
-
-      // --- 2. SI LLEGA AQUÍ: TODO SALIÓ BIEN. ACTUALIZAMOS LA PANTALLA LOCAL ---
-      this.turnosService.actualizarTurno(turnoId, { 
-        estado: 'completed', 
-        fecha: fechaActual, 
-        metodoPago: formaPagoFinal 
+      // Único UPDATE controlado (con timeout, chequeo offline y recarga segura)
+      await this.turnosService.actualizarTurno(turnoId, {
+        estado: 'completed',
+        fecha: fechaActual,
+        metodoPago: formaPagoFinal,
       });
 
-      // 3. Fidelización de clientes
       const clienteAsoc = this.clienteAsociado();
       if (clienteAsoc && clienteAsoc.id) {
         const puntos = clienteAsoc.puntos_acumulados || 0;
         const visitas = clienteAsoc.visitas_totales || 0;
-        
+
         if (puntos >= 5) {
           this.toastService.show(`¡Corte gratis canjeado para ${clienteAsoc.nombre}! Sellos reiniciados.`, 'success');
         } else {
           this.toastService.show(`Genial, ${clienteAsoc.nombre} ahora tiene ${puntos + 1} sello(s).`, 'success');
         }
-        // Sumamos en la base de datos de fondo
         this.clientesService.registrarVisitaYSumarPuntos(clienteAsoc.id, puntos, visitas);
       }
 
-      // 4. Liberar al barbero
       if (turno && turno.barbero) {
-        const barberoObj = this.staffService.empleados().find(e => e.nombre === turno.barbero);
+        const barberoObj = this.staffService.empleados().find(e => this.mismoBarbero(e.nombre, turno.barbero));
         if (barberoObj) {
-          this.staffService.actualizarEmpleado(barberoObj.id, { 
+          await this.staffService.actualizarEmpleado(barberoObj.id, {
             estado_asistencia: 'disponible',
-            ultima_vez_disponible: new Date().toISOString() 
+            ultima_vez_disponible: new Date().toISOString(),
           });
         }
       }
 
-      this.toastService.show(`Servicio cobrado y guardado en la nube correctamente`, 'success');
-      this.cobroForm.reset({ barberoFiltro: '', turnoId: '', formaPago: '', esPagoMixto: false, formaPago2: '', montoPago1: 0 });
-      this.servicioSeleccionado.set(''); 
+      this.toastService.show('Servicio cobrado y guardado en la nube correctamente', 'success');
+      this.cobroForm.reset({
+        barberoFiltro: '',
+        turnoId: '',
+        formaPago: '',
+        esPagoMixto: false,
+        formaPago2: '',
+        montoPago1: 0,
+      });
+      this.servicioSeleccionado.set('');
       this.precioSeleccionado.set(null);
       this.clienteAsociado.set(null);
-
     } catch (error: any) {
-      // --- 3. ALERTA SALVAVIDAS ---
       console.error('Error de red al cobrar:', error);
-      this.toastService.show('Error de conexión: El cobro no se pudo guardar en la nube. Verifica tu internet e intenta de nuevo.', 'error');
+      if (error?.message === 'OFFLINE' || error?.message === 'TIMEOUT') {
+        this.toastService.show('Microcorte de internet. Verifica tu conexión e intenta de nuevo.', 'error');
+      } else {
+        this.toastService.show('Error de conexión: El cobro no se guardó en la nube.', 'error');
+      }
+    } finally {
+      this.isProcesandoCobro.set(false);
     }
   }
   
@@ -429,14 +443,32 @@ export class CobrosComponent implements OnInit, OnDestroy {
 
   abrirModalEditar(id: number) {
     const mov = this.turnosLista().find(m => m.id === id);
-    if (mov) {
-      if (mov.estado === 'pending' || mov.estado === 'in_progress' || mov.estado === 'finished') {
-        this.editPendienteForm.patchValue({ id: mov.id, cliente: mov.cliente, servicio: mov.servicio, barbero: mov.barbero, monto: mov.monto }, { emitEvent: false });
-        this.isEditPendienteModalOpen.set(true);
-      } else {
-        this.editForm.patchValue({ id: mov.id, cliente: mov.cliente, servicio: mov.servicio, barbero: mov.barbero, monto: mov.monto, metodoPago: mov.metodoPago || 'Efectivo' }, { emitEvent: false });
-        this.isEditModalOpen.set(true);
-      }
+    if (!mov) return;
+
+    if (mov.estado === 'completed' && !this.esAdmin()) {
+      this.toastService.show('Seguridad: Acción denegada. El ticket ya fue cobrado y está cerrado.', 'error');
+      return;
+    }
+
+    if (mov.estado === 'pending' || mov.estado === 'in_progress' || mov.estado === 'finished') {
+      this.editPendienteForm.patchValue(
+        { id: mov.id, cliente: mov.cliente, servicio: mov.servicio, barbero: mov.barbero, monto: mov.monto },
+        { emitEvent: false }
+      );
+      this.isEditPendienteModalOpen.set(true);
+    } else {
+      this.editForm.patchValue(
+        {
+          id: mov.id,
+          cliente: mov.cliente,
+          servicio: mov.servicio,
+          barbero: mov.barbero,
+          monto: mov.monto,
+          metodoPago: mov.metodoPago || 'Efectivo',
+        },
+        { emitEvent: false }
+      );
+      this.isEditModalOpen.set(true);
     }
   }
 
@@ -448,68 +480,114 @@ export class CobrosComponent implements OnInit, OnDestroy {
     }
   }
 
-  guardarEdicion() {
+  async guardarEdicion() {
     if (this.editForm.invalid) return;
     const val = this.editForm.getRawValue();
-    this.turnosService.actualizarTurno(val.id, { cliente: val.cliente, servicio: val.servicio, barbero: val.barbero, monto: val.monto, metodoPago: val.metodoPago });
-    this.toastService.show('Cobro editado correctamente');
-    this.isEditModalOpen.set(false);
+    try {
+      await this.turnosService.actualizarTurno(val.id, {
+        cliente: val.cliente,
+        servicio: val.servicio,
+        barbero: val.barbero,
+        monto: val.monto,
+        metodoPago: val.metodoPago,
+      });
+      this.toastService.show('Cobro editado correctamente', 'success');
+      this.isEditModalOpen.set(false);
+    } catch (error) {
+      console.error('Error editando cobro:', error);
+      this.toastService.show('Error al guardar edición. Verifica tu internet.', 'error');
+    }
   }
 
-  guardarEdicionPendiente() {
+  async guardarEdicionPendiente() {
     if (this.editPendienteForm.invalid) return;
     const val = this.editPendienteForm.getRawValue();
-    this.turnosService.actualizarTurno(val.id, { cliente: val.cliente, servicio: val.servicio, barbero: val.barbero, monto: val.monto });
-    this.toastService.show('Turno actualizado correctamente');
-    this.isEditPendienteModalOpen.set(false);
+    try {
+      await this.turnosService.actualizarTurno(val.id, {
+        cliente: val.cliente,
+        servicio: val.servicio,
+        barbero: val.barbero,
+        monto: val.monto,
+      });
+      this.toastService.show('Turno actualizado correctamente', 'success');
+      this.isEditPendienteModalOpen.set(false);
+    } catch (error) {
+      console.error('Error actualizando turno:', error);
+      this.toastService.show('Error al guardar actualización. Verifica tu internet.', 'error');
+    }
   }
 
   anularCobro(id: number) {
-    // Asegúrate de usar el arreglo correcto de turnos que tengas en cobros.ts (turnosLista o similar)
     const turno = this.turnosService.turnos().find(t => t.id === id);
-    
-    // BLOQUEO ANTIFUGA
-    if (turno && (turno.estado === 'in_progress' || turno.estado === 'finished') && !this.esAdmin()) {
-      this.toastService.show('Seguridad: Solo el administrador puede cancelar un servicio en curso.', 'error');
+
+    if (
+      turno &&
+      (turno.estado === 'in_progress' || turno.estado === 'finished' || turno.estado === 'completed') &&
+      !this.esAdmin()
+    ) {
+      this.toastService.show(
+        'Seguridad: Acción denegada. Solo el Administrador puede anular operaciones iniciadas o cobradas.',
+        'error'
+      );
       return;
     }
 
     const esPendiente = turno?.estado === 'pending' || turno?.estado === 'in_progress';
-    
+
     this.confirmConfig.set({
       isOpen: true,
       title: esPendiente ? 'Cancelar Turno' : 'Anular Cobro',
       message: esPendiente ? '¿Es seguro de cancelar este servicio?' : '¿Es seguro de anular este registro?',
-      type: 'danger', 
+      type: 'danger',
       confirmText: esPendiente ? 'Sí, Cancelar' : 'Sí, Anular',
-      action: () => {
-        this.turnosService.actualizarTurno(id, { estado: 'annulled' });
-        
-        // Liberar al barbero y reiniciar reloj si estaba en curso/terminado
-        if (turno && turno.barbero && (turno.estado === 'in_progress' || turno.estado === 'finished')) {
-          const barberoObj = this.staffService.empleados().find(e => e.nombre === turno.barbero);
-          if (barberoObj) {
-            this.staffService.actualizarEmpleado(barberoObj.id, { 
-              estado_asistencia: 'disponible',
-              ultima_vez_disponible: new Date().toISOString()
-            });
+      action: async () => {
+        try {
+          await this.turnosService.actualizarTurno(id, { estado: 'annulled' });
+
+          if (turno && turno.barbero && (turno.estado === 'in_progress' || turno.estado === 'finished')) {
+            const barberoObj = this.staffService.empleados().find(e => this.mismoBarbero(e.nombre, turno.barbero));
+            if (barberoObj) {
+              await this.staffService.actualizarEmpleado(barberoObj.id, {
+                estado_asistencia: 'disponible',
+                ultima_vez_disponible: new Date().toISOString(),
+              });
+            }
           }
+
+          this.toastService.show(esPendiente ? 'Turno cancelado exitosamente' : 'Cobro anulado exitosamente', 'success');
+        } catch (error) {
+          console.error('Error al anular:', error);
+          this.toastService.show('Error al anular. Verifica tu conexión.', 'error');
+        } finally {
+          this.cerrarConfirmacion();
         }
-        
-        this.toastService.show(esPendiente ? 'Turno cancelado exitosamente' : 'Cobro anulado exitosamente');
-        this.cerrarConfirmacion();
-      }
+      },
     });
   }
 
   restaurarCobro(id: number) {
+    if (!this.esAdmin()) {
+      this.toastService.show('Seguridad: Solo el administrador puede restaurar registros anulados.', 'error');
+      return;
+    }
+
     this.confirmConfig.set({
-      isOpen: true, title: 'Restaurar Cobro', message: '¿Deseas deshacer la anulación y restaurar este registro a la caja?', type: 'info', confirmText: 'Sí, Restaurar',
-      action: () => {
-        this.turnosService.actualizarTurno(id, { estado: 'completed' });
-        this.toastService.show('Cobro restaurado exitosamente');
-        this.cerrarConfirmacion();
-      }
+      isOpen: true,
+      title: 'Restaurar Cobro',
+      message: '¿Deseas deshacer la anulación y restaurar este registro a la caja?',
+      type: 'info',
+      confirmText: 'Sí, Restaurar',
+      action: async () => {
+        try {
+          await this.turnosService.actualizarTurno(id, { estado: 'completed' });
+          this.toastService.show('Cobro restaurado exitosamente', 'success');
+        } catch (error) {
+          console.error('Error al restaurar:', error);
+          this.toastService.show('Error al restaurar. Verifica tu conexión.', 'error');
+        } finally {
+          this.cerrarConfirmacion();
+        }
+      },
     });
   }
 

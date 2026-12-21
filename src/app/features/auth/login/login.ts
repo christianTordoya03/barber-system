@@ -25,41 +25,9 @@ export class LoginComponent implements OnInit {
   });
 
   async ngOnInit() {
-    if (!this.supabase.tenant()) {
-      this.isTenantLoading.set(true); 
-      
-      const hostActual = window.location.hostname;
-      
-      let query = this.supabase.client
-        .from('barbershops')
-        .select('id, name, logo_url, color_tema, instagram_url, facebook_url, tiktok_url');
-
-      // 🔥 EL ESCUDO PROTECTOR 🔥
-      if (hostActual === 'localhost' || hostActual === '127.0.0.1') {
-        // ID por defecto para pruebas locales (EL SERBIO)
-        query = query.eq('id', '7d790667-8d0b-4c1d-835f-3fd39abc20bd'); 
-      } else if (hostActual === 'aureum.localhost') {
-        // Búsqueda dinámica para la demo local
-        query = query.eq('dominio', hostActual); 
-      } else {
-        // PRODUCCIÓN (Fallback seguro a EL SERBIO)
-        query = query.eq('id', '7d790667-8d0b-4c1d-835f-3fd39abc20bd'); 
-      }
-        
-      const { data, error } = await query.single();
-        
-      if (error) {
-        console.error('Error cargando el tenant:', error.message);
-      }
-
-      if (data) {
-        this.supabase.tenant.set(data);
-      }
-      
-      this.isTenantLoading.set(false); 
-    } else {
-      this.isTenantLoading.set(false);
-    }
+    this.isTenantLoading.set(true);
+    await this.supabase.inicializarTenant();
+    this.isTenantLoading.set(false);
   }
 
   togglePassword() {
@@ -102,9 +70,15 @@ export class LoginComponent implements OnInit {
       // Buscamos si el usuario existe en la tabla de empleados
       const { data: empleado } = await this.supabase.client
         .from('empleados')
-        .select('rol')
+        .select('rol, activo')
         .eq('email', correo)
         .maybeSingle();
+
+      if (empleado && empleado.activo === false) {
+        await this.supabase.client.auth.signOut();
+        alert('Tu cuenta se encuentra inactiva. Comunícate con administración.');
+        return;
+      }
 
       const rolNormalizado = empleado?.rol?.toLowerCase();
 

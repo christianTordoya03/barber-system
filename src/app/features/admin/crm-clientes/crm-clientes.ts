@@ -1,4 +1,4 @@
-import { Component, inject, signal, computed, OnInit } from '@angular/core';
+import { Component, inject, signal, computed, effect, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { SupabaseService } from '../../../core/supabase/supabase';
@@ -8,15 +8,17 @@ import { ToastService } from '../../../core/services/toast';
   selector: 'app-crm-clientes',
   standalone: true,
   imports: [CommonModule, FormsModule],
-  templateUrl: './crm-clientes.html'
+  templateUrl: './crm-clientes.html',
 })
 export class CrmClientesComponent implements OnInit {
   public supabase = inject(SupabaseService);
   private toast = inject(ToastService);
 
+  private clientesReqSeq = 0;
+
   clientes = signal<any[]>([]);
   isLoading = signal<boolean>(true);
-  
+
   // --- BUSCADOR Y PAGINACIÓN ---
   busqueda = signal<string>('');
   currentPage = signal<number>(1);
@@ -25,10 +27,11 @@ export class CrmClientesComponent implements OnInit {
   clientesFiltrados = computed(() => {
     const query = this.busqueda().toLowerCase().trim();
     if (!query) return this.clientes();
-    
-    return this.clientes().filter(c => 
-      (c.nombre || '').toLowerCase().includes(query) || 
-      (c.telefono && c.telefono.includes(query))
+
+    return this.clientes().filter(
+      c =>
+        (c.nombre || '').toLowerCase().includes(query) ||
+        (c.telefono && c.telefono.includes(query))
     );
   });
 
@@ -54,15 +57,15 @@ export class CrmClientesComponent implements OnInit {
   // --- MODO RÁFAGA ---
   isAddModalOpen = signal<boolean>(false);
   isSaving = signal<boolean>(false);
-  bulkClientes = signal<{nombre: string, telefono: string}[]>(this.generarFilasVacias(5));
+  bulkClientes = signal<{ nombre: string; telefono: string }[]>(this.generarFilasVacias(5));
 
   // --- MODO COLA DE WHATSAPP ---
-  clientesParaBienvenida = computed(() => {
-    return this.clientes().filter(c => 
-      (c.visitas_totales === 0 || !c.visitas_totales) && !c.mensaje_bienvenida_enviado
-    );
-  });
-  
+  clientesParaBienvenida = computed(() =>
+    this.clientes().filter(
+      c => (c.visitas_totales === 0 || !c.visitas_totales) && !c.mensaje_bienvenida_enviado
+    )
+  );
+
   isColaActiva = signal<boolean>(false);
   colaDeEnvio = signal<any[]>([]);
   colaIndex = signal<number>(0);
@@ -78,6 +81,14 @@ export class CrmClientesComponent implements OnInit {
   isDeleteModalOpen = signal<boolean>(false);
   isDeleting = signal<boolean>(false);
 
+  constructor() {
+    effect(() => {
+      if (this.supabase.syncTick() > 0) {
+        this.cargarClientes(true);
+      }
+    });
+  }
+
   async ngOnInit() {
     await this.cargarClientes();
     await this.cargarPlantillasMensajes();
@@ -85,7 +96,7 @@ export class CrmClientesComponent implements OnInit {
 
   async cargarPlantillasMensajes() {
     try {
-      const bsId = this.supabase.tenant()?.id;
+      const bsId = await this.supabase.obtenerBarbershopId();
       if (!bsId) return;
 
       const { data, error } = await this.supabase.client
@@ -93,7 +104,7 @@ export class CrmClientesComponent implements OnInit {
         .select('tipo, mensaje')
         .eq('barbershop_id', bsId);
 
-      if (data && data.length > 0) {
+      if (!error && data && data.length > 0) {
         data.forEach(cfg => {
           if (cfg.tipo === 'bienvenida') this.mensajeBienvenidaTemplate.set(cfg.mensaje);
           if (cfg.tipo === 'recuperacion') this.mensajeRecuperacionTemplate.set(cfg.mensaje);
@@ -105,14 +116,24 @@ export class CrmClientesComponent implements OnInit {
   }
 
   async guardarPlantillas() {
+    if (this.isSavingConfig()) return;
+    if (!navigator.onLine) {
+      this.toast.show('Sin conexión a internet. No se guardaron las plantillas.', 'error');
+      return;
+    }
+
     this.isSavingConfig.set(true);
     try {
-      const bsId = this.supabase.tenant()?.id;
+      const bsId = await this.supabase.obtenerBarbershopId();
       if (!bsId) return;
 
       const loteUpsert = [
         { barbershop_id: bsId, tipo: 'bienvenida', mensaje: this.mensajeBienvenidaTemplate() },
-        { barbershop_id: bsId, tipo: 'recuperacion', mensaje: this.mensajeRecuperacionTemplate() }
+        {
+          barbershop_id: bsId,
+          tipo: 'recuperacion',
+          mensaje: this.mensajeRecuperacionTemplate(),
+        },
       ];
 
       const { error } = await this.supabase.client
@@ -131,18 +152,39 @@ export class CrmClientesComponent implements OnInit {
     }
   }
 
-  async cargarClientes() {
-    this.isLoading.set(true);
+  async cargarClientes(silencioso = false) {
+    const seq = ++this.clientesReqSeq;
+    if (!silencioso) this.isLoading.set(true);
+
     try {
-      const { data, error } = await this.supabase.client.from('clientes').select('*');
-      if (error) throw error;
-      
-      if (data) {
-        const clientesOrdenados = data.sort((a, b) => {
+      const bsId = await this.supabase.obtenerBarbershopId();
+      const todos: any[] = [];
+      const pageSize = 1000;
+      let from = 0;
+
+      while (true) {
+        const { data, error } = await this.supabase.client
+          .from('clientes')
+          .select('*')
+          .eq('barbershop_id', bsId)
+          .order('id', { ascending: false })
+          .range(from, from + pageSize - 1);
+
+        if (error) throw error;
+        if (!data || data.length === 0) break;
+
+        todos.push(...data);
+        if (data.length < pageSize) break;
+        from += pageSize;
+        if (from >= 5000) break;
+      }
+
+      if (seq === this.clientesReqSeq) {
+        const clientesOrdenados = todos.sort((a, b) => {
           const getRelevancia = (c: any) => {
             if (c.ultima_visita) return new Date(c.ultima_visita).getTime();
             if (c.created_at) return new Date(c.created_at).getTime();
-            return c.id; 
+            return c.id;
           };
           const tiempoA = getRelevancia(a);
           const tiempoB = getRelevancia(b);
@@ -154,7 +196,7 @@ export class CrmClientesComponent implements OnInit {
     } catch (error) {
       console.error('Error al cargar clientes:', error);
     } finally {
-      this.isLoading.set(false);
+      if (!silencioso) this.isLoading.set(false);
     }
   }
 
@@ -171,9 +213,11 @@ export class CrmClientesComponent implements OnInit {
     if (this.currentPage() > 1) this.currentPage.update(p => p - 1);
   }
 
-  // --- LÓGICA: INGRESO RÁFAGA (BULK) ---
+  // --- INGRESO RÁFAGA (BULK) ---
   generarFilasVacias(cantidad: number) {
-    return Array(cantidad).fill(null).map(() => ({ nombre: '', telefono: '' }));
+    return Array(cantidad)
+      .fill(null)
+      .map(() => ({ nombre: '', telefono: '' }));
   }
 
   abrirModalBulk() {
@@ -187,37 +231,48 @@ export class CrmClientesComponent implements OnInit {
 
   onBulkChange(index: number, campo: 'nombre' | 'telefono', valor: string) {
     const actuales = [...this.bulkClientes()];
-    
+
     if (campo === 'telefono') {
       actuales[index][campo] = valor.replace(/[^0-9]/g, '').slice(0, 9);
     } else {
       actuales[index][campo] = valor;
     }
-    
+
     if (index === actuales.length - 1 && actuales[index].nombre.trim().length > 0) {
       actuales.push({ nombre: '', telefono: '' });
     }
-    
+
     this.bulkClientes.set(actuales);
   }
 
   async guardarClientesBulk() {
+    if (this.isSaving()) return;
+    if (!navigator.onLine) {
+      this.toast.show('Sin conexión a internet. No se guardó el lote.', 'error');
+      return;
+    }
+
     const validos = this.bulkClientes().filter(c => c.nombre.trim().length >= 2);
-    
+
     if (validos.length === 0) {
       this.toast.show('Escribe al menos el nombre de un cliente', 'warning');
       return;
     }
 
-    const telefonosExistentes = this.clientes().map(c => c.telefono?.trim()).filter(t => !!t);
+    const telefonosExistentes = new Set(
+      this.clientes()
+        .map(c => c.telefono?.trim())
+        .filter((t): t is string => !!t)
+    );
     const duplicadosDetectados: string[] = [];
     const filtradosParaGuardar = [];
 
     for (const cliente of validos) {
       const telTrim = cliente.telefono?.trim();
-      if (telTrim && telefonosExistentes.includes(telTrim)) {
+      if (telTrim && telefonosExistentes.has(telTrim)) {
         duplicadosDetectados.push(cliente.nombre);
       } else {
+        if (telTrim) telefonosExistentes.add(telTrim);
         filtradosParaGuardar.push(cliente);
       }
     }
@@ -234,17 +289,20 @@ export class CrmClientesComponent implements OnInit {
     this.isSaving.set(true);
 
     try {
-      const bsId = this.supabase.tenant()?.id;
+      const bsId = await this.supabase.obtenerBarbershopId();
       const nuevos = filtradosParaGuardar.map(c => ({
         nombre: c.nombre.trim(),
         telefono: c.telefono.trim() || null,
         barbershop_id: bsId,
         visitas_totales: 0,
         puntos_acumulados: 0,
-        mensaje_bienvenida_enviado: false
+        mensaje_bienvenida_enviado: false,
       }));
 
-      const { data, error } = await this.supabase.client.from('clientes').insert(nuevos).select();
+      const { data, error } = await this.supabase.client
+        .from('clientes')
+        .insert(nuevos)
+        .select();
 
       if (error) throw error;
 
@@ -263,11 +321,11 @@ export class CrmClientesComponent implements OnInit {
     }
   }
 
-  // --- LÓGICA: COLA DE MENSAJES WHATSAPP ---
+  // --- COLA DE MENSAJES WHATSAPP ---
   iniciarCola() {
     const pendientes = this.clientesParaBienvenida();
     if (pendientes.length === 0) return;
-    
+
     this.colaDeEnvio.set([...pendientes]);
     this.colaIndex.set(0);
     this.isColaActiva.set(true);
@@ -286,8 +344,14 @@ export class CrmClientesComponent implements OnInit {
     }
 
     if (cliente.telefono) {
-      const mensajeFormateado = this.mensajeBienvenidaTemplate().replace(/{{nombre}}/g, cliente.nombre);
-      window.open(`https://wa.me/${this.limpiarNumero(cliente.telefono)}?text=${encodeURIComponent(mensajeFormateado)}`, '_blank');
+      const mensajeFormateado = this.mensajeBienvenidaTemplate().replace(
+        /{{nombre}}/g,
+        cliente.nombre
+      );
+      window.open(
+        `https://wa.me/${this.limpiarNumero(cliente.telefono)}?text=${encodeURIComponent(mensajeFormateado)}`,
+        '_blank'
+      );
       await this.marcarMensajeEnviado(cliente.id, true, true);
     } else {
       this.toast.show(`Omitiendo a ${cliente.nombre} (No tiene celular)`, 'warning');
@@ -321,22 +385,39 @@ export class CrmClientesComponent implements OnInit {
   }
 
   async guardarEdicion() {
+    if (this.isEditing()) return;
     const cliente = this.clienteSeleccionado();
     if (!cliente) return;
+
     const nombre = this.editClienteNombre().trim();
     const telefono = this.editClienteTelefono().trim();
-    if (nombre.length < 2) return this.toast.show('El nombre debe tener al menos 2 letras', 'warning');
+    if (nombre.length < 2) {
+      return this.toast.show('El nombre debe tener al menos 2 letras', 'warning');
+    }
+    if (!navigator.onLine) {
+      return this.toast.show('Sin conexión a internet. No se guardaron los cambios.', 'error');
+    }
+
     this.isEditing.set(true);
     try {
-      const updates = { nombre: nombre, telefono: telefono || null };
-      const { error } = await this.supabase.client.from('clientes').update(updates).eq('id', cliente.id);
+      const updates = { nombre, telefono: telefono || null };
+      const { error } = await this.supabase.client
+        .from('clientes')
+        .update(updates)
+        .eq('id', cliente.id);
       if (error) throw error;
-      this.clientes.update(c => c.map(item => item.id === cliente.id ? { ...item, ...updates } : item));
+
+      this.clientes.update(c =>
+        c.map(item => (item.id === cliente.id ? { ...item, ...updates } : item))
+      );
       this.toast.show('Cliente actualizado', 'success');
       this.cerrarModalEditar();
     } catch (error: any) {
-      if (error.code === '23505') this.toast.show('Ese celular ya pertenece a otro cliente', 'error');
-      else this.toast.show('Error al actualizar el cliente', 'error');
+      if (error?.code === '23505') {
+        this.toast.show('Ese celular ya pertenece a otro cliente', 'error');
+      } else {
+        this.toast.show('Error al actualizar el cliente', 'error');
+      }
     } finally {
       this.isEditing.set(false);
     }
@@ -353,12 +434,20 @@ export class CrmClientesComponent implements OnInit {
   }
 
   async confirmarEliminar() {
+    if (this.isDeleting()) return;
     const cliente = this.clienteSeleccionado();
     if (!cliente) return;
+
+    if (!navigator.onLine) {
+      this.toast.show('Sin conexión a internet. No se eliminó el cliente.', 'error');
+      return;
+    }
+
     this.isDeleting.set(true);
     try {
       const { error } = await this.supabase.client.from('clientes').delete().eq('id', cliente.id);
       if (error) throw error;
+
       this.clientes.update(c => c.filter(item => item.id !== cliente.id));
       this.toast.show('Cliente eliminado', 'success');
       this.cerrarModalEliminar();
@@ -374,7 +463,8 @@ export class CrmClientesComponent implements OnInit {
     const visitas = cliente.visitas_totales || 0;
     if (visitas === 0) return 'NUEVO';
     if (cliente.ultima_visita) {
-      const diffDias = (new Date().getTime() - new Date(cliente.ultima_visita).getTime()) / (1000 * 3600 * 24);
+      const diffDias =
+        (new Date().getTime() - new Date(cliente.ultima_visita).getTime()) / (1000 * 3600 * 24);
       return diffDias > 28 ? 'INACTIVO' : 'ACTIVO';
     }
     return 'ACTIVO';
@@ -384,6 +474,7 @@ export class CrmClientesComponent implements OnInit {
     if (!fechaIso) return 'Sin registro';
     const meses = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
     const fecha = new Date(fechaIso);
+    if (isNaN(fecha.getTime())) return 'Sin registro';
     return `${fecha.getDate()} ${meses[fecha.getMonth()]}. ${fecha.getFullYear()}`;
   }
 
@@ -391,24 +482,40 @@ export class CrmClientesComponent implements OnInit {
     if (!telefono) return;
     this.mostrarToggleIds.update(ids => [...new Set([...ids, clienteId])]);
     const mensajeFormateado = this.mensajeBienvenidaTemplate().replace(/{{nombre}}/g, nombre);
-    window.open(`https://wa.me/${this.limpiarNumero(telefono)}?text=${encodeURIComponent(mensajeFormateado)}`, '_blank');
+    window.open(
+      `https://wa.me/${this.limpiarNumero(telefono)}?text=${encodeURIComponent(mensajeFormateado)}`,
+      '_blank'
+    );
   }
 
   abrirWhatsAppRecuperacion(clienteId: number, telefono: string, nombre: string) {
     if (!telefono) return;
     const mensajeFormateado = this.mensajeRecuperacionTemplate().replace(/{{nombre}}/g, nombre);
-    window.open(`https://wa.me/${this.limpiarNumero(telefono)}?text=${encodeURIComponent(mensajeFormateado)}`, '_blank');
+    window.open(
+      `https://wa.me/${this.limpiarNumero(telefono)}?text=${encodeURIComponent(mensajeFormateado)}`,
+      '_blank'
+    );
   }
 
   async marcarMensajeEnviado(clienteId: any, enviado: boolean, silent = false) {
     this.mostrarToggleIds.update(ids => ids.filter(id => id !== clienteId));
-    this.clientes.update(c => c.map(item => item.id === clienteId ? { ...item, mensaje_bienvenida_enviado: enviado } : item));
+    this.clientes.update(c =>
+      c.map(item => (item.id === clienteId ? { ...item, mensaje_bienvenida_enviado: enviado } : item))
+    );
     try {
-      const { error } = await this.supabase.client.from('clientes').update({ mensaje_bienvenida_enviado: enviado }).eq('id', clienteId);
+      if (!navigator.onLine) throw new Error('OFFLINE');
+      const { error } = await this.supabase.client
+        .from('clientes')
+        .update({ mensaje_bienvenida_enviado: enviado })
+        .eq('id', clienteId);
       if (error) throw error;
       if (enviado && !silent) this.toast.show('Marcado como enviado', 'success');
     } catch (error) {
-      this.clientes.update(c => c.map(item => item.id === clienteId ? { ...item, mensaje_bienvenida_enviado: !enviado } : item));
+      this.clientes.update(c =>
+        c.map(item =>
+          item.id === clienteId ? { ...item, mensaje_bienvenida_enviado: !enviado } : item
+        )
+      );
       if (!silent) this.toast.show('Error al guardar el estado', 'error');
     }
   }

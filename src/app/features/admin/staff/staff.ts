@@ -1,12 +1,14 @@
 import { Component, signal, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
+import { createClient } from '@supabase/supabase-js';
 import { ModalConfirmComponent } from '../../../shared/ui/modal-confirm/modal-confirm';
 import { ToastService } from '../../../core/services/toast';
 import { StaffService } from '../../../core/services/staff';
 import { GastosService } from '../../../core/services/gastos';
-import { SupabaseService } from '../../../core/supabase/supabase'; // <-- INYECTADO
+import { SupabaseService } from '../../../core/supabase/supabase';
 import { Empleado } from '../../../core/models/marina';
+import { environment } from '../../../../environments/environment';
 
 @Component({
   selector: 'app-staff',
@@ -19,7 +21,7 @@ export class StaffComponent {
   private toastService = inject(ToastService);
   private staffService = inject(StaffService);
   private gastosService = inject(GastosService);
-  private supabase = inject(SupabaseService); // <-- INYECTADO
+  private supabase = inject(SupabaseService);
 
   miembrosStaff = this.staffService.empleados;
 
@@ -35,7 +37,16 @@ export class StaffComponent {
   avatarPreview = signal<string | null>(null);
   isUploading = signal<boolean>(false);
 
-  confirmConfig = signal({ isOpen: false, title: '', message: '', type: 'danger' as 'danger'|'info', confirmText: '', action: () => {} });
+  private procesandoToggle = false;
+
+  confirmConfig = signal({
+    isOpen: false,
+    title: '',
+    message: '',
+    type: 'danger' as 'danger' | 'info',
+    confirmText: '',
+    action: () => {},
+  });
 
   staffForm = this.fb.nonNullable.group({
     nombre: ['', Validators.required],
@@ -43,25 +54,24 @@ export class StaffComponent {
     telefono: [''],
     rol: ['barbero', Validators.required],
     comision: [50, [Validators.required, Validators.min(0), Validators.max(100)]],
-    password: [''] // <-- NUEVO CAMPO AÑADIDO
+    password: [''],
   });
 
   constructor() {
     this.staffForm.get('rol')?.valueChanges.subscribe(rol => {
       const comisionCtrl = this.staffForm.get('comision');
-      // Admin y Recepción no ganan por corte
-      if (rol === 'admin' || rol === 'recepcion') { 
-        comisionCtrl?.disable(); 
-        comisionCtrl?.setValue(0); 
-      } else { 
-        comisionCtrl?.enable(); 
-        if (comisionCtrl?.value === 0) comisionCtrl?.setValue(50); 
+      if (rol === 'admin' || rol === 'recepcion') {
+        comisionCtrl?.disable();
+        comisionCtrl?.setValue(0);
+      } else {
+        comisionCtrl?.enable();
+        if (comisionCtrl?.value === 0) comisionCtrl?.setValue(50);
       }
     });
   }
 
   onFileSelected(event: any) {
-    const file = event.target.files[0];
+    const file = event.target.files?.[0];
     if (file) {
       this.avatarFile.set(file);
       const reader = new FileReader();
@@ -72,7 +82,9 @@ export class StaffComponent {
 
   abrirHistorialPagos(empleado: Empleado) {
     this.nombreEmpleadoHistorial.set(empleado.nombre);
-    const historial = this.gastosService.gastos().filter(g => g.empleado_id === empleado.id && g.estado !== 'anulado');
+    const historial = this.gastosService
+      .gastos()
+      .filter(g => Number(g.empleado_id) === Number(empleado.id) && g.estado !== 'anulado');
     this.pagosDelEmpleado.set(historial);
     this.isHistorialModalOpen.set(true);
   }
@@ -82,12 +94,18 @@ export class StaffComponent {
     this.miembroActualId.set(null);
     this.avatarFile.set(null);
     this.avatarPreview.set(null);
-    
-    // Reseteamos incluyendo contraseña obligatoria
-    this.staffForm.reset({ nombre: '', email: '', telefono: '', rol: 'barbero', comision: 50, password: '' });
+
+    this.staffForm.reset({
+      nombre: '',
+      email: '',
+      telefono: '',
+      rol: 'barbero',
+      comision: 50,
+      password: '',
+    });
     this.staffForm.get('password')?.setValidators([Validators.required, Validators.minLength(6)]);
     this.staffForm.get('password')?.updateValueAndValidity();
-    
+
     this.staffForm.get('comision')?.enable();
     this.isModalOpen.set(true);
   }
@@ -98,7 +116,6 @@ export class StaffComponent {
     this.avatarFile.set(null);
     this.avatarPreview.set(miembro.avatar_url || null);
 
-    // Al editar, quitamos la validación de contraseña
     this.staffForm.get('password')?.clearValidators();
     this.staffForm.get('password')?.updateValueAndValidity();
 
@@ -108,70 +125,121 @@ export class StaffComponent {
       telefono: miembro.telefono || '',
       rol: miembro.rol,
       comision: miembro.comision || 0,
-      password: ''
+      password: '',
     });
 
-    if (miembro.rol === 'admin' || miembro.rol === 'recepcion') this.staffForm.get('comision')?.disable();
-    else this.staffForm.get('comision')?.enable();
+    if (miembro.rol === 'admin' || miembro.rol === 'recepcion') {
+      this.staffForm.get('comision')?.disable();
+    } else {
+      this.staffForm.get('comision')?.enable();
+    }
 
     this.isModalOpen.set(true);
   }
 
-  cerrarModal() { 
-    this.isModalOpen.set(false); 
-    this.isUploading.set(false); 
+  cerrarModal() {
+    this.isModalOpen.set(false);
+    this.isUploading.set(false);
   }
 
   async guardarMiembro() {
-    if (this.staffForm.invalid) { this.staffForm.markAllAsTouched(); return; }
+    if (this.isUploading()) return;
+    if (this.staffForm.invalid) {
+      this.staffForm.markAllAsTouched();
+      return;
+    }
+
+    if (!navigator.onLine) {
+      this.toastService.show('Sin conexión a internet. No se guardaron los cambios.', 'error');
+      return;
+    }
+
     this.isUploading.set(true);
 
-    const formValues = this.staffForm.getRawValue() as any;
-    let finalAvatarUrl = this.avatarPreview();
+    try {
+      const formValues = this.staffForm.getRawValue() as any;
+      const nombreLimpio = (formValues.nombre || '').trim();
+      const emailLimpio = (formValues.email || '').trim().toLowerCase();
+      const telefonoLimpio = (formValues.telefono || '').trim();
 
-    if (this.avatarFile()) {
-      const uploadedUrl = await this.staffService.subirAvatar(this.avatarFile()!);
-      if (uploadedUrl) finalAvatarUrl = uploadedUrl;
-    }
+      let finalAvatarUrl = this.avatarPreview();
 
-    const dataAguardar = {
-      nombre: formValues.nombre,
-      email: formValues.email,
-      telefono: formValues.telefono,
-      rol: formValues.rol,
-      comision: formValues.rol === 'admin' || formValues.rol === 'recepcion' ? null : formValues.comision,
-      avatar_url: finalAvatarUrl
-    };
-
-    if (this.isEditing()) {
-      const id = this.miembroActualId();
-      if (id) {
-        await this.staffService.actualizarEmpleado(id, dataAguardar);
-        this.toastService.show('Personal actualizado correctamente');
-      }
-    } else {
-      // NUEVO: CREAR LA CUENTA REAL EN SUPABASE AUTH
-      const { error } = await this.supabase.client.auth.signUp({
-        email: formValues.email,
-        password: formValues.password,
-        options: {
-          data: { full_name: formValues.nombre, telefono: formValues.telefono }
+      if (this.avatarFile()) {
+        const uploadedUrl = await this.staffService.subirAvatar(this.avatarFile()!);
+        if (!uploadedUrl) {
+          this.toastService.show('No se pudo subir la imagen. Verifica tu conexión.', 'error');
+          return;
         }
-      });
-
-      if (error) {
-        this.toastService.show('Error al registrar credenciales: ' + error.message, 'error');
-        this.isUploading.set(false);
-        return;
+        finalAvatarUrl = uploadedUrl;
       }
 
-      // Si se crea en Auth, lo guardamos en la tabla empleados
-      const nuevo: Empleado = { id: Date.now(), ...dataAguardar, activo: true };
-      await this.staffService.agregarEmpleado(nuevo);
-      this.toastService.show(`Registrado. Clave: ${formValues.password}`);
-    }
+      const dataAguardar = {
+        nombre: nombreLimpio,
+        email: emailLimpio,
+        telefono: telefonoLimpio,
+        rol: formValues.rol,
+        comision:
+          formValues.rol === 'admin' || formValues.rol === 'recepcion'
+            ? null
+            : formValues.comision,
+        avatar_url: finalAvatarUrl,
+      };
 
-    this.cerrarModal();
+      if (this.isEditing()) {
+        const id = this.miembroActualId();
+        if (id) {
+          await this.staffService.actualizarEmpleado(id, dataAguardar);
+          this.toastService.show('Personal actualizado correctamente', 'success');
+        }
+      } else {
+        // Cliente efímero sin persistencia: evita sobrescribir la sesión activa del admin
+        const authSignupClient = createClient(
+          environment.supabaseUrl,
+          environment.supabaseKey,
+          {
+            auth: {
+              persistSession: false,
+              autoRefreshToken: false,
+              detectSessionInUrl: false,
+            },
+          }
+        );
+
+        const { error } = await authSignupClient.auth.signUp({
+          email: emailLimpio,
+          password: formValues.password,
+          options: {
+            data: { full_name: nombreLimpio, telefono: telefonoLimpio },
+          },
+        });
+
+        if (error) {
+          this.toastService.show('Error al registrar credenciales: ' + error.message, 'error');
+          return;
+        }
+
+        const nuevo: Empleado = { id: Date.now(), ...dataAguardar, activo: true };
+        await this.staffService.agregarEmpleado(nuevo);
+        this.toastService.show(`Registrado. Clave: ${formValues.password}`, 'success');
+      }
+
+      this.cerrarModal();
+    } catch (error: any) {
+      console.error('Error guardando personal:', error);
+      if (error?.message === 'OFFLINE' || error?.message === 'TIMEOUT') {
+        this.toastService.show(
+          'Microcorte de internet. Verifica tu conexión e intenta de nuevo.',
+          'error'
+        );
+      } else {
+        this.toastService.show(
+          error?.message || 'Error al guardar el personal en la base de datos.',
+          'error'
+        );
+      }
+    } finally {
+      this.isUploading.set(false);
+    }
   }
 
   toggleEstadoMiembro(id: number, nombre: string, estadoActual: boolean) {
@@ -182,13 +250,28 @@ export class StaffComponent {
       message: `¿Es seguro de ${accion} el acceso de "${nombre}"?`,
       type: estadoActual ? 'danger' : 'info',
       confirmText: estadoActual ? 'Desactivar' : 'Reactivar',
-      action: () => {
-        this.staffService.actualizarEmpleado(id, { activo: !estadoActual });
-        this.toastService.show(`Personal ${estadoActual ? 'desactivado' : 'reactivado'} correctamente`);
-        this.cerrarConfirmacion();
-      }
+      action: async () => {
+        if (this.procesandoToggle) return;
+        this.procesandoToggle = true;
+
+        try {
+          await this.staffService.actualizarEmpleado(id, { activo: !estadoActual });
+          this.toastService.show(
+            `Personal ${estadoActual ? 'desactivado' : 'reactivado'} correctamente`,
+            'success'
+          );
+        } catch (error) {
+          console.error('Error cambiando estado de empleado:', error);
+          this.toastService.show('Error de conexión. No se cambió el estado.', 'error');
+        } finally {
+          this.procesandoToggle = false;
+          this.cerrarConfirmacion();
+        }
+      },
     });
   }
 
-  cerrarConfirmacion() { this.confirmConfig.update(c => ({ ...c, isOpen: false })); }
+  cerrarConfirmacion() {
+    this.confirmConfig.update(c => ({ ...c, isOpen: false }));
+  }
 }

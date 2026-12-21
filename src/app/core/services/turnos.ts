@@ -1,4 +1,5 @@
-import { inject, Injectable, signal } from '@angular/core';
+import { effect, inject, Injectable, signal } from '@angular/core';
+import { RealtimeChannel } from '@supabase/supabase-js';
 import { SupabaseService } from '../supabase/supabase';
 import { Turno } from '../models/marina';
 
@@ -7,143 +8,211 @@ export class TurnosService {
   private supabase = inject(SupabaseService);
   turnos = signal<Turno[]>([]);
 
+  private channel: RealtimeChannel | null = null;
+  private reconnectTimer: any = null;
+  private debounceTimer: any = null;
+  private requestSeq = 0;
+  private isMutating = new Set<string>();
+
   constructor() {
     this.cargarTurnos();
-    this.escucharTurnosRealTime();
-    
-    // 1. EL ESCUDO DE DESPERTAR CON RETRASO
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
-          // Le damos 500ms a Supabase para que reconecte su antena 
-          // antes de pedir los datos, evitando traer basura del caché.
-          setTimeout(() => {
-            this.cargarTurnos();
-          }, 500);
-        }
-      });
-    }
+    this.conectarRealTime();
+
+    // Escucha el sincronizador central (online, focus, visibility, token refresh, heartbeat 45s)
+    effect(() => {
+      const tick = this.supabase.syncTick();
+      if (tick > 0) {
+        this.programarRecarga(150);
+        this.asegurarCanalVivo();
+      }
+    });
+  }
+
+  private programarRecarga(ms = 250) {
+    if (this.debounceTimer) clearTimeout(this.debounceTimer);
+    this.debounceTimer = setTimeout(() => {
+      this.cargarTurnos();
+    }, ms);
   }
 
   async cargarTurnos() {
-    const bsId = await this.supabase.obtenerBarbershopId();
-    const { data, error } = await this.supabase.client
-      .from('turnos')
-      .select('*')
-      .eq('barbershop_id', bsId)
-      .order('id', { ascending: false });
-      
-    if (!error && data) {
-      // 2. DESTRUCCIÓN Y REEMPLAZO (Cero duplicados)
-      // .set() borra la lista vieja y pone la nueva versión exacta de la BD.
-      this.turnos.set(data as Turno[]);
+    const seq = ++this.requestSeq;
+    try {
+      const bsId = await this.supabase.obtenerBarbershopId();
+      const todos: Turno[] = [];
+      const pageSize = 1000;
+      let from = 0;
+
+      // Carga paginada segura para no perder filas cuando turnos supere 1,000 registros
+      while (true) {
+        const { data, error } = await this.supabase.client
+          .from('turnos')
+          .select('*')
+          .eq('barbershop_id', bsId)
+          .order('id', { ascending: false })
+          .range(from, from + pageSize - 1);
+
+        if (error) {
+          console.error('Error cargando turnos:', error);
+          return;
+        }
+        if (!data || data.length === 0) break;
+
+        todos.push(...(data as Turno[]));
+        if (data.length < pageSize) break;
+        from += pageSize;
+
+        // Límite de seguridad (5,000 registros máx en memoria)
+        if (from >= 5000) break;
+      }
+
+      // Evita que una respuesta lenta vieja pise una respuesta más reciente
+      if (seq === this.requestSeq) {
+        this.turnos.set(todos);
+      }
+    } catch (e) {
+      console.error('Excepción en cargarTurnos:', e);
     }
   }
 
   async obtenerHorasOcupadas(nombreBarbero: string, fechaISO: string): Promise<string[]> {
     const [year, month, day] = fechaISO.split('-');
-    const fechaFiltro = `${day}/${month}/${year}`;
+    const fechaSinCero = `${Number(day)}/${Number(month)}/${year}`;
+    const fechaConCero = `${day}/${month}/${year}`;
     const bsId = await this.supabase.obtenerBarbershopId();
+
     const { data, error } = await this.supabase.client
       .from('turnos')
       .select('fecha')
       .eq('barbershop_id', bsId)
-      .eq('barbero', nombreBarbero) 
-      .like('fecha', `${fechaFiltro}%`) 
-      .neq('estado', 'annulled'); 
+      .ilike('barbero', nombreBarbero.trim())
+      .or(`fecha.like.${fechaConCero}%,fecha.like.${fechaSinCero}%`)
+      .neq('estado', 'annulled');
 
     if (error || !data) {
       console.error('Error consultando disponibilidad:', error);
       return [];
     }
-    
-    return data.map(t => {
-      const partes = t.fecha.split(',');
-      if (partes.length > 1) {
-        return partes[1].trim().substring(0, 5);
-      }
-      return '';
-    }).filter(h => h !== '');
+
+    return data
+      .map(t => {
+        const partes = t.fecha.split(',');
+        return partes.length > 1 ? partes[1].trim().substring(0, 5) : '';
+      })
+      .filter(h => h !== '');
   }
 
-  // ==========================================
-  // 3. MODO PESIMISTA ESTRICTO
-  // ==========================================
-  async agregarTurno(turno: Turno) {
-    // 1. OBTENER LA FECHA EXACTA DE HOY
+  private esFechaDeHoy(fechaStr: string): boolean {
+    const match = (fechaStr || '').match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (!match) return false;
     const hoy = new Date();
-    const dia = hoy.getDate().toString().padStart(2, '0');
-    const mes = (hoy.getMonth() + 1).toString().padStart(2, '0');
-    const anio = hoy.getFullYear();
-    const fechaHoyExacta = `${dia}/${mes}/${anio}`;
+    return (
+      Number(match[1]) === hoy.getDate() &&
+      Number(match[2]) === hoy.getMonth() + 1 &&
+      Number(match[3]) === hoy.getFullYear()
+    );
+  }
 
-    // 2. VERIFICAR SI EL TURNO ES PARA HOY (Respeta las citas programadas del futuro)
-    const esTurnoParaHoy = turno.fecha.startsWith(fechaHoyExacta);
-
-    // 3. CANDADO DE HORARIO (Bloquea a partir de las 11:30 PM hasta las 5:59 AM solo si es para hoy)
+  async agregarTurno(turno: Turno) {
+    const hoy = new Date();
+    const esTurnoParaHoy = this.esFechaDeHoy(turno.fecha);
     const horaActual = hoy.getHours();
     const minutosActuales = hoy.getMinutes();
-    
-    // Si es pasadas las 11:30 PM o madrugada antes de las 6:00 AM
+
     if (esTurnoParaHoy && ((horaActual === 23 && minutosActuales >= 30) || (horaActual >= 0 && horaActual < 6))) {
-      throw new Error('FUERA_DE_HORARIO'); 
+      throw new Error('FUERA_DE_HORARIO');
     }
 
-    // 4. DETECTOR DE MICRO-CORTES
-    if (!navigator.onLine) throw new Error('OFFLINE'); 
+    if (!navigator.onLine) throw new Error('OFFLINE');
 
-    const bsId = this.supabase.tenant()?.id; 
-    const turnoParaGuardar = { ...turno, barbershop_id: bsId };
+    const lockKey = `insert_${turno.id}`;
+    if (this.isMutating.has(lockKey)) return;
+    this.isMutating.add(lockKey);
 
-    // 5. CRONÓMETRO DE 8 SEGUNDOS (Modo pesimista)
-    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 8000));
-    const peticion = this.supabase.client.from('turnos').insert(turnoParaGuardar).select().single();
+    try {
+      const bsId = await this.supabase.obtenerBarbershopId();
+      const turnoParaGuardar = { ...turno, barbershop_id: bsId };
 
-    // 6. COMPETENCIA ENTRE LA RED Y EL CRONÓMETRO
-    const resultado: any = await Promise.race([peticion, timeout]);
+      const timeout = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('TIMEOUT')), 10000)
+      );
+      const peticion = this.supabase.client
+        .from('turnos')
+        .insert(turnoParaGuardar)
+        .select()
+        .single();
 
-    if (resultado && resultado.error) {
-      console.error('Error insertando turno', resultado.error);
-      throw resultado.error; 
-    }
+      const resultado: any = await Promise.race([peticion, timeout]);
 
-    if (resultado && resultado.data) {
-      await this.cargarTurnos();
-      return resultado.data;
+      if (resultado?.error) {
+        console.error('Error insertando turno', resultado.error);
+        throw resultado.error;
+      }
+
+      if (resultado?.data) {
+        await this.cargarTurnos();
+        return resultado.data;
+      }
+      return null;
+    } finally {
+      this.isMutating.delete(lockKey);
     }
   }
 
-  // ==========================================
-  // MODO PESIMISTA: ACTUALIZAR TURNO
-  // ==========================================
   async actualizarTurno(id: number, cambios: Partial<Turno>) {
-    if (!navigator.onLine) throw new Error('OFFLINE'); // 1. Detector
+    if (!navigator.onLine) throw new Error('OFFLINE');
 
-    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 8000));
-    const peticion = this.supabase.client.from('turnos').update(cambios).eq('id', id);
+    const lockKey = `update_${id}`;
+    if (this.isMutating.has(lockKey)) return;
+    this.isMutating.add(lockKey);
 
-    const resultado: any = await Promise.race([peticion, timeout]);
+    try {
+      const timeout = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('TIMEOUT')), 10000)
+      );
+      const peticion = this.supabase.client.from('turnos').update(cambios).eq('id', id);
 
-    if (resultado && resultado.error) {
-      console.error('Error actualizando turno en Supabase:', resultado.error);
-      throw resultado.error; 
+      const resultado: any = await Promise.race([peticion, timeout]);
+
+      if (resultado?.error) {
+        console.error('Error actualizando turno en Supabase:', resultado.error);
+        throw resultado.error;
+      }
+
+      await this.cargarTurnos();
+    } finally {
+      this.isMutating.delete(lockKey);
     }
-
-    await this.cargarTurnos();
   }
 
-  // ==========================================
-  // 4. MOTOR EN TIEMPO REAL LIMPIO
-  // ==========================================
-  private escucharTurnosRealTime() {
-    this.supabase.client
-      .channel('turnos_channel')
+  private asegurarCanalVivo() {
+    const estado = (this.channel as any)?.state;
+    if (!this.channel || (estado !== 'joined' && estado !== 'joining')) {
+      this.conectarRealTime();
+    }
+  }
+
+  private conectarRealTime() {
+    if (this.channel) {
+      this.supabase.client.removeChannel(this.channel);
+      this.channel = null;
+    }
+
+    this.channel = this.supabase.client
+      .channel(`turnos_channel_${Date.now()}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'turnos' }, () => {
-        // PROHIBIDO USAR PUSH O MAP AQUÍ.
-        // Si otro dispositivo crea, edita o elimina un turno, simplemente
-        // le decimos a esta pantalla que descargue la base de datos fresca.
-        this.cargarTurnos();
+        this.programarRecarga(200);
       })
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = setTimeout(() => {
+            if (navigator.onLine) {
+              this.conectarRealTime();
+              this.cargarTurnos();
+            }
+          }, 3000);
+        }
+      });
   }
 }

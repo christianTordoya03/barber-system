@@ -1,4 +1,5 @@
-import { Injectable, signal, inject } from '@angular/core';
+import { effect, inject, Injectable, signal } from '@angular/core';
+import { RealtimeChannel } from '@supabase/supabase-js';
 import { SupabaseService } from '../supabase/supabase';
 import { Empleado, TrabajoPortafolio } from '../models/marina';
 
@@ -7,67 +8,120 @@ export class StaffService {
   private supabase = inject(SupabaseService);
   empleados = signal<Empleado[]>([]);
 
+  private channel: RealtimeChannel | null = null;
+  private reconnectTimer: any = null;
+  private debounceTimer: any = null;
+  private requestSeq = 0;
+  private lastAutoResetDay = '';
+
   constructor() {
     this.cargarEmpleados();
-    this.escucharCambiosEnTiempoReal(); // <-- ¡NUEVO: Encendemos los oídos de Angular!
+    this.conectarRealTime();
+
+    effect(() => {
+      const tick = this.supabase.syncTick();
+      if (tick > 0) {
+        this.programarRecarga(150);
+        this.asegurarCanalVivo();
+      }
+    });
+  }
+
+  private programarRecarga(ms = 250) {
+    if (this.debounceTimer) clearTimeout(this.debounceTimer);
+    this.debounceTimer = setTimeout(() => {
+      this.cargarEmpleados();
+    }, ms);
   }
 
   async cargarEmpleados() {
-    const bsId = await this.supabase.obtenerBarbershopId();
-    const { data, error } = await this.supabase.client
-      .from('empleados')
-      .select('*')
-      .eq('barbershop_id', bsId) // <-- Filtro maestro
-      .order('id', { ascending: true });
+    const seq = ++this.requestSeq;
+    try {
+      const bsId = await this.supabase.obtenerBarbershopId();
+      const { data, error } = await this.supabase.client
+        .from('empleados')
+        .select('*')
+        .eq('barbershop_id', bsId)
+        .order('id', { ascending: true });
 
-    if (data) {
+      if (error || !data) return;
+
       const empleadosLista = data as Empleado[];
+      if (seq === this.requestSeq) {
+        this.empleados.set(empleadosLista);
+      }
 
-      // --- AUTO-RESET NOCTURNO (Limpiador Inteligente) ---
-      const hoyStr = new Date().toDateString(); // Ej. "Wed May 06 2026"
+      // Auto-reset nocturno: corre máximo 1 vez al día por pestaña y solo con sesión activa
+      const hoyStr = new Date().toDateString();
+      if (this.lastAutoResetDay !== hoyStr && this.supabase.session()) {
+        const idsAResetear = empleadosLista
+          .filter(emp => {
+            if (emp.rol !== 'barbero' || emp.estado_asistencia === 'descanso' || !emp.ultima_vez_disponible) {
+              return false;
+            }
+            return new Date(emp.ultima_vez_disponible).toDateString() !== hoyStr;
+          })
+          .map(emp => emp.id);
 
-      empleadosLista.forEach(emp => {
-        // Si el barbero NO está en descanso, pero su última actividad fue ayer o antes...
-        if (emp.rol === 'barbero' && emp.estado_asistencia !== 'descanso' && emp.ultima_vez_disponible) {
-          const ultimaVezStr = new Date(emp.ultima_vez_disponible).toDateString();
+        this.lastAutoResetDay = hoyStr;
 
-          if (ultimaVezStr !== hoyStr) {
-            // Lo forzamos a Descanso de forma automática en la Base de Datos
-            this.actualizarEmpleado(emp.id, { estado_asistencia: 'descanso' });
+        if (idsAResetear.length > 0) {
+          const { error: resetError } = await this.supabase.client
+            .from('empleados')
+            .update({ estado_asistencia: 'descanso' })
+            .in('id', idsAResetear);
+
+          if (!resetError) {
+            this.empleados.update(lista =>
+              lista.map(e => (idsAResetear.includes(e.id) ? { ...e, estado_asistencia: 'descanso' } : e))
+            );
           }
         }
-      });
-
-      this.empleados.set(empleadosLista);
+      }
+    } catch (e) {
+      console.error('Error cargando empleados:', e);
     }
   }
 
-  // --- NUEVA FUNCIÓN DE TIEMPO REAL ---
-  escucharCambiosEnTiempoReal() {
-    this.supabase.client.channel('cambios-empleados')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'empleados' },
-        (payload) => {
-          // Cada vez que Supabase detecte un cambio (como cuando un barbero se pone en Pausa),
-          // recargamos la lista silenciosamente para actualizar todas las vistas.
-          this.cargarEmpleados();
-        }
-      )
-      .subscribe();
+  private asegurarCanalVivo() {
+    const estado = (this.channel as any)?.state;
+    if (!this.channel || (estado !== 'joined' && estado !== 'joining')) {
+      this.conectarRealTime();
+    }
   }
 
-  // --- LÓGICA DE EMPLEADOS / AVATAR ---
+  private conectarRealTime() {
+    if (this.channel) {
+      this.supabase.client.removeChannel(this.channel);
+      this.channel = null;
+    }
+
+    this.channel = this.supabase.client
+      .channel(`empleados_channel_${Date.now()}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'empleados' }, () => {
+        this.programarRecarga(200);
+      })
+      .subscribe(status => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = setTimeout(() => {
+            if (navigator.onLine) {
+              this.conectarRealTime();
+              this.cargarEmpleados();
+            }
+          }, 3000);
+        }
+      });
+  }
+
   async subirAvatar(file: File): Promise<string | null> {
-    // Normalizamos la extensión garantizando que esté en minúsculas
     const fileExt = file.name.split('.').pop()?.toLowerCase();
     const fileName = `${Date.now()}_${Math.random().toString(36).substring(2)}.${fileExt}`;
 
-    // Declaramos de forma explícita el contentType para asegurar renderizado web nativo
     const { error } = await this.supabase.client.storage.from('avatars').upload(fileName, file, {
       cacheControl: '3600',
       upsert: false,
-      contentType: file.type || 'image/jpeg'
+      contentType: file.type || 'image/jpeg',
     });
 
     if (error) {
@@ -79,40 +133,45 @@ export class StaffService {
   }
 
   async agregarEmpleado(nuevoEmpleado: Empleado) {
+    if (!navigator.onLine) throw new Error('OFFLINE');
+
     const bsId = await this.supabase.obtenerBarbershopId();
-    
-    // 1. Actualización optimista en la UI
-    this.empleados.update(lista => [...lista, nuevoEmpleado]);
-    
-    // 2. Preparamos el payload
     const { id, ...empleadoParaBD } = nuevoEmpleado;
     const payload = { ...empleadoParaBD, barbershop_id: bsId };
-    
-    // 3. Petición a Supabase
+
     const { data, error } = await this.supabase.client
-        .from('empleados')
-        .insert(payload)
-        .select()
-        .single();
+      .from('empleados')
+      .insert(payload)
+      .select()
+      .single();
 
-    // 4. Manejo del resultado
     if (error) {
-        console.error("Fallo exacto en Supabase:", error); // AQUÍ VEREMOS LA VERDAD
-        // Si tienes un toast service, úsalo aquí: 
-        // this.toast.error(error.message);
-        this.cargarEmpleados(); // Deshacemos el cambio visual
-    } else if (data) {
-        this.empleados.update(lista => lista.map(e => e.id === nuevoEmpleado.id ? (data as Empleado) : e));
+      console.error('Fallo exacto en Supabase al agregar empleado:', error);
+      throw error;
     }
-}
 
-  async actualizarEmpleado(id: number, cambios: Partial<Empleado>) {
-    this.empleados.update(lista => lista.map(e => e.id === id ? { ...e, ...cambios } : e));
-    const { error } = await this.supabase.client.from('empleados').update(cambios).eq('id', id);
-    if (error) this.cargarEmpleados();
+    if (data) {
+      this.empleados.update(lista => [...lista, data as Empleado]);
+    }
   }
 
-  // --- LÓGICA DEL PORTAFOLIO ---
+  async actualizarEmpleado(id: number, cambios: Partial<Empleado>) {
+    if (!navigator.onLine) throw new Error('OFFLINE');
+
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 10000));
+    const peticion = this.supabase.client.from('empleados').update(cambios).eq('id', id);
+
+    const resultado: any = await Promise.race([peticion, timeout]);
+
+    if (resultado?.error) {
+      console.error('Error actualizando empleado:', resultado.error);
+      await this.cargarEmpleados();
+      throw resultado.error;
+    }
+
+    this.empleados.update(lista => lista.map(e => (e.id === id ? { ...e, ...cambios } : e)));
+  }
+
   async obtenerPortafolio(empleadoId: number) {
     const { data } = await this.supabase.client
       .from('portafolio')
@@ -129,7 +188,7 @@ export class StaffService {
     const { error } = await this.supabase.client.storage.from('portafolio').upload(fileName, file, {
       cacheControl: '3600',
       upsert: false,
-      contentType: file.type || 'image/jpeg'
+      contentType: file.type || 'image/jpeg',
     });
 
     if (error) {
@@ -149,10 +208,7 @@ export class StaffService {
   }
 
   async eliminarTrabajoPortafolio(id: number, url: string) {
-    // 1. Borrar de la base de datos (PostgreSQL)
     await this.supabase.client.from('portafolio').delete().eq('id', id);
-
-    // 2. Limpiar el archivo físico del Bucket (Storage)
     const fileName = url.split('/').pop();
     if (fileName) {
       await this.supabase.client.storage.from('portafolio').remove([fileName]);

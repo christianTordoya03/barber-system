@@ -22,7 +22,16 @@ export class CategoriasComponent {
   isEditing = signal<boolean>(false);
   categoriaActualId = signal<number | null>(null);
 
-  confirmConfig = signal({ isOpen: false, title: '', message: '', type: 'danger' as 'danger'|'info', confirmText: '', action: () => {} });
+  private procesando = false;
+
+  confirmConfig = signal({
+    isOpen: false,
+    title: '',
+    message: '',
+    type: 'danger' as 'danger' | 'info',
+    confirmText: '',
+    action: () => {},
+  });
 
   categoriaForm = this.fb.nonNullable.group({ nombre: ['', Validators.required] });
 
@@ -40,24 +49,39 @@ export class CategoriasComponent {
     this.isModalOpen.set(true);
   }
 
-  cerrarModal() { this.isModalOpen.set(false); }
+  cerrarModal() {
+    this.isModalOpen.set(false);
+  }
 
-  guardarCategoria() {
-    if (this.categoriaForm.invalid) return;
-    const { nombre } = this.categoriaForm.getRawValue();
+  async guardarCategoria() {
+    if (this.procesando || this.categoriaForm.invalid) return;
+    const nombre = this.categoriaForm.getRawValue().nombre.trim();
+    if (!nombre) return;
 
-    if (this.isEditing()) {
-      const id = this.categoriaActualId();
-      if (id) {
-        this.catalogoService.actualizarCategoria(id, { nombre });
-        this.toastService.show('Categoría actualizada en la nube');
+    this.procesando = true;
+    try {
+      if (this.isEditing()) {
+        const id = this.categoriaActualId();
+        if (id) {
+          await this.catalogoService.actualizarCategoria(id, { nombre });
+          this.toastService.show('Categoría actualizada en la nube', 'success');
+        }
+      } else {
+        const nueva: Categoria = { id: Date.now(), nombre };
+        await this.catalogoService.agregarCategoria(nueva);
+        this.toastService.show('Categoría creada en la nube', 'success');
       }
-    } else {
-      const nueva: Categoria = { id: Date.now(), nombre };
-      this.catalogoService.agregarCategoria(nueva);
-      this.toastService.show('Categoría creada en la nube');
+      this.cerrarModal();
+    } catch (error: any) {
+      console.error('Error guardando categoría:', error);
+      if (error?.message === 'OFFLINE') {
+        this.toastService.show('Sin conexión a internet. No se guardó la categoría.', 'error');
+      } else {
+        this.toastService.show('Error al guardar la categoría en la nube.', 'error');
+      }
+    } finally {
+      this.procesando = false;
     }
-    this.cerrarModal();
   }
 
   eliminarCategoria(id: number, nombre: string) {
@@ -67,13 +91,29 @@ export class CategoriasComponent {
       message: `¿Estás seguro de eliminar la categoría "${nombre}"?`,
       type: 'danger',
       confirmText: 'Eliminar',
-      action: () => {
-        this.catalogoService.eliminarCategoria(id);
-        this.toastService.show('Categoría eliminada de la nube');
-        this.cerrarConfirmacion();
-      }
+      action: async () => {
+        if (this.procesando) return;
+        this.procesando = true;
+        try {
+          await this.catalogoService.eliminarCategoria(id);
+          this.toastService.show('Categoría eliminada de la nube', 'success');
+        } catch (error: any) {
+          console.error('Error eliminando categoría:', error);
+          this.toastService.show(
+            error?.message === 'OFFLINE'
+              ? 'Sin conexión a internet. No se eliminó la categoría.'
+              : 'Error al eliminar la categoría.',
+            'error'
+          );
+        } finally {
+          this.procesando = false;
+          this.cerrarConfirmacion();
+        }
+      },
     });
   }
 
-  cerrarConfirmacion() { this.confirmConfig.update(c => ({ ...c, isOpen: false })); }
+  cerrarConfirmacion() {
+    this.confirmConfig.update(c => ({ ...c, isOpen: false }));
+  }
 }

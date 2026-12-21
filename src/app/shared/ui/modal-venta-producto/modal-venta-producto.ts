@@ -3,13 +3,14 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { InventarioService, Producto } from '../../../core/services/inventario';
 import { ToastService } from '../../../core/services/toast';
-import { StaffService } from '../../../core/services/staff'; // <-- Inyectamos el servicio oficial
+import { StaffService } from '../../../core/services/staff';
+import { SupabaseService } from '../../../core/supabase/supabase';
 
 @Component({
   selector: 'app-modal-venta-producto',
   standalone: true,
   imports: [CommonModule, FormsModule],
-  templateUrl: './modal-venta-producto.html'
+  templateUrl: './modal-venta-producto.html',
 })
 export class ModalVentaProductoComponent implements OnInit {
   @Input() producto!: Producto;
@@ -18,21 +19,19 @@ export class ModalVentaProductoComponent implements OnInit {
 
   private inventarioService = inject(InventarioService);
   private toastService = inject(ToastService);
-  private staffService = inject(StaffService); // <-- Añadido
+  private staffService = inject(StaffService);
+  private supabase = inject(SupabaseService);
 
   cantidad: number = 1;
   empleadoSeleccionado: number | null = null;
   porcentajeComision: number = 20;
   metodoPago: string = 'Efectivo';
-  
+
   procesando: boolean = false;
 
-  // Tomamos los empleados directamente de tu memoria global de forma segura
   empleadosActivos = computed(() => this.staffService.empleados().filter(e => e.activo));
 
-  ngOnInit() {
-    // Ya no hacemos peticiones manuales a Supabase aquí, usamos el Computed
-  }
+  ngOnInit() {}
 
   get totalVenta(): number {
     return this.producto.precio_venta * this.cantidad;
@@ -59,18 +58,23 @@ export class ModalVentaProductoComponent implements OnInit {
   }
 
   async confirmarVenta() {
+    if (this.procesando) return;
+
     if (!this.empleadoSeleccionado) {
       this.toastService.showWarning('Por favor, selecciona un empleado');
       return;
     }
 
-    if (!this.barbershopId || !this.producto.id) return;
+    if (!this.producto?.id) return;
 
     this.procesando = true;
 
     try {
+      const bsId = this.barbershopId || (await this.supabase.obtenerBarbershopId());
+      if (!bsId) throw new Error('No se pudo identificar la barbería.');
+
       await this.inventarioService.venderProducto(
-        this.barbershopId,
+        bsId,
         this.producto.id,
         this.empleadoSeleccionado,
         this.cantidad,
@@ -80,10 +84,13 @@ export class ModalVentaProductoComponent implements OnInit {
 
       this.toastService.showSuccess('¡Venta registrada con éxito!');
       this.cerrarModal();
-      
     } catch (error: any) {
       console.error(error);
-      this.toastService.showError(error.message || 'Error al procesar la venta');
+      if (error?.message === 'OFFLINE' || error?.message === 'TIMEOUT') {
+        this.toastService.showError('Microcorte de internet. Verifica tu conexión e intenta de nuevo.');
+      } else {
+        this.toastService.showError(error?.message || 'Error al procesar la venta');
+      }
     } finally {
       this.procesando = false;
     }

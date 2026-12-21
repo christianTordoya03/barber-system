@@ -18,26 +18,36 @@ export class ServiciosComponent {
   private catalogoService = inject(CatalogoService);
 
   servicios = this.catalogoService.servicios;
-  categoriasDisponibles = this.catalogoService.categorias; 
-  
+  categoriasDisponibles = this.catalogoService.categorias;
+
   isModalOpen = signal<boolean>(false);
   isEditing = signal<boolean>(false);
   servicioActualId = signal<number | null>(null);
 
-  confirmConfig = signal({ isOpen: false, title: '', message: '', type: 'danger' as 'danger'|'info', confirmText: '', action: () => {} });
+  private procesando = false;
+
+  confirmConfig = signal({
+    isOpen: false,
+    title: '',
+    message: '',
+    type: 'danger' as 'danger' | 'info',
+    confirmText: '',
+    action: () => {},
+  });
 
   servicioForm = this.fb.nonNullable.group({
     nombre: ['', Validators.required],
     categoria: ['', Validators.required],
     duracion: [30, [Validators.required, Validators.min(5)]],
     precio: [0, [Validators.required, Validators.min(1)]],
-    descripcion: ['']
+    descripcion: [''],
   });
 
   abrirModalAgregar() {
     this.isEditing.set(false);
     this.servicioActualId.set(null);
-    const primeraCat = this.categoriasDisponibles().length > 0 ? this.categoriasDisponibles()[0].nombre : '';
+    const primeraCat =
+      this.categoriasDisponibles().length > 0 ? this.categoriasDisponibles()[0].nombre : '';
     this.servicioForm.reset({ categoria: primeraCat, duracion: 30, precio: 0, descripcion: '' });
     this.isModalOpen.set(true);
   }
@@ -45,28 +55,57 @@ export class ServiciosComponent {
   abrirModalEditar(servicio: any) {
     this.isEditing.set(true);
     this.servicioActualId.set(servicio.id);
-    this.servicioForm.patchValue({ nombre: servicio.nombre, categoria: servicio.categoria, duracion: servicio.duracion, precio: servicio.precio, descripcion: servicio.descripcion });
+    this.servicioForm.patchValue({
+      nombre: servicio.nombre,
+      categoria: servicio.categoria,
+      duracion: servicio.duracion,
+      precio: servicio.precio,
+      descripcion: servicio.descripcion,
+    });
     this.isModalOpen.set(true);
   }
 
-  cerrarModal() { this.isModalOpen.set(false); }
+  cerrarModal() {
+    this.isModalOpen.set(false);
+  }
 
-  guardarServicio() {
-    if (this.servicioForm.invalid) { this.servicioForm.markAllAsTouched(); return; }
-    const formValues = this.servicioForm.getRawValue() as any;
-
-    if (this.isEditing()) {
-      const id = this.servicioActualId();
-      if (id) {
-        this.catalogoService.actualizarServicio(id, formValues);
-        this.toastService.show('Servicio actualizado en la nube');
-      }
-    } else {
-      const nuevoServicio: Servicio = { id: Date.now(), ...formValues, activo: true };
-      this.catalogoService.agregarServicio(nuevoServicio);
-      this.toastService.show('Servicio creado en la nube');
+  async guardarServicio() {
+    if (this.procesando) return;
+    if (this.servicioForm.invalid) {
+      this.servicioForm.markAllAsTouched();
+      return;
     }
-    this.cerrarModal();
+
+    const raw = this.servicioForm.getRawValue();
+    const formValues = {
+      ...raw,
+      nombre: raw.nombre.trim(),
+    };
+
+    this.procesando = true;
+    try {
+      if (this.isEditing()) {
+        const id = this.servicioActualId();
+        if (id) {
+          await this.catalogoService.actualizarServicio(id, formValues);
+          this.toastService.show('Servicio actualizado en la nube', 'success');
+        }
+      } else {
+        const nuevoServicio: Servicio = { id: Date.now(), ...formValues, activo: true };
+        await this.catalogoService.agregarServicio(nuevoServicio);
+        this.toastService.show('Servicio creado en la nube', 'success');
+      }
+      this.cerrarModal();
+    } catch (error: any) {
+      console.error('Error guardando servicio:', error);
+      if (error?.message === 'OFFLINE') {
+        this.toastService.show('Sin conexión a internet. No se guardó el servicio.', 'error');
+      } else {
+        this.toastService.show('Error al guardar el servicio en la nube.', 'error');
+      }
+    } finally {
+      this.procesando = false;
+    }
   }
 
   eliminarServicio(id: number, nombre: string) {
@@ -76,13 +115,29 @@ export class ServiciosComponent {
       message: `¿Estás seguro de que deseas eliminar el servicio "${nombre}"?`,
       type: 'danger',
       confirmText: 'Eliminar',
-      action: () => {
-        this.catalogoService.eliminarServicio(id);
-        this.toastService.show('Servicio eliminado de la nube');
-        this.cerrarConfirmacion();
-      }
+      action: async () => {
+        if (this.procesando) return;
+        this.procesando = true;
+        try {
+          await this.catalogoService.eliminarServicio(id);
+          this.toastService.show('Servicio eliminado de la nube', 'success');
+        } catch (error: any) {
+          console.error('Error eliminando servicio:', error);
+          this.toastService.show(
+            error?.message === 'OFFLINE'
+              ? 'Sin conexión a internet. No se eliminó el servicio.'
+              : 'Error al eliminar el servicio.',
+            'error'
+          );
+        } finally {
+          this.procesando = false;
+          this.cerrarConfirmacion();
+        }
+      },
     });
   }
 
-  cerrarConfirmacion() { this.confirmConfig.update(c => ({ ...c, isOpen: false })); }
+  cerrarConfirmacion() {
+    this.confirmConfig.update(c => ({ ...c, isOpen: false }));
+  }
 }

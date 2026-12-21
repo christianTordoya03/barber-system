@@ -21,6 +21,14 @@
             "polyfills": [
               "zone.js"
             ],
+            "allowedCommonJsDependencies": [
+              "xlsx-js-style",
+              "canvg",
+              "rgbcolor",
+              "raf",
+              "html2canvas",
+              "core-js"
+            ],
             "tsConfig": "tsconfig.app.json",
             "inlineStyleLanguage": "scss",
             "assets": [

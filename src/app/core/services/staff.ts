@@ -12,6 +12,13 @@ export interface LiberacionTurno {
   horaTexto: string;
 }
 
+export interface ReglaComisionResultado {
+  porcentaje: number;
+  esFijo50: boolean;
+  metaAlcanzada: boolean;
+  faltaParaMeta: number;
+}
+
 @Injectable({ providedIn: 'root' })
 export class StaffService {
   private supabase = inject(SupabaseService);
@@ -42,6 +49,36 @@ export class StaffService {
         this.asegurarCanalVivo();
       }
     });
+  }
+
+  public obtenerComisionBase(emp?: Pick<Empleado, 'comision'> | null): number {
+    const val = Number(emp?.comision);
+    return Number.isFinite(val) && val > 0 ? val : 45;
+  }
+
+  public calcularReglaComision(
+    emp: Pick<Empleado, 'comision'> | null | undefined,
+    totalGenerado: number,
+    metaSemanal = 1200
+  ): ReglaComisionResultado {
+    const base = this.obtenerComisionBase(emp);
+
+    if (base >= 50) {
+      return {
+        porcentaje: base,
+        esFijo50: true,
+        metaAlcanzada: true,
+        faltaParaMeta: 0,
+      };
+    }
+
+    const alcanzoMeta = totalGenerado >= metaSemanal;
+    return {
+      porcentaje: alcanzoMeta ? 50 : base,
+      esFijo50: false,
+      metaAlcanzada: alcanzoMeta,
+      faltaParaMeta: alcanzoMeta ? 0 : Math.max(0, metaSemanal - totalGenerado),
+    };
   }
 
   private obtenerClaveDia(): string {
@@ -347,8 +384,15 @@ export class StaffService {
   async actualizarEmpleado(id: number, cambios: Partial<Empleado>) {
     if (!navigator.onLine) throw new Error('OFFLINE');
 
+    const empAnterior = this.empleados().find(e => e.id === id);
+    const nombreAnterior = (empAnterior?.nombre || '').trim();
+    const nombreNuevo = typeof cambios.nombre === 'string' ? cambios.nombre.trim() : undefined;
+
+    const payload: Partial<Empleado> =
+      nombreNuevo !== undefined ? { ...cambios, nombre: nombreNuevo } : cambios;
+
     const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 10000));
-    const peticion = this.supabase.client.from('empleados').update(cambios).eq('id', id);
+    const peticion = this.supabase.client.from('empleados').update(payload).eq('id', id);
 
     const resultado: any = await Promise.race([peticion, timeout]);
 
@@ -358,18 +402,47 @@ export class StaffService {
       throw resultado.error;
     }
 
-    const empActual = this.empleados().find(e => e.id === id);
+    // Si cambió el nombre de un barbero, sincroniza automáticamente su historial en turnos
     if (
-      empActual &&
-      empActual.rol === 'barbero' &&
-      cambios.estado_asistencia === 'disponible' &&
-      cambios.ultima_vez_disponible
+      empAnterior &&
+      empAnterior.rol === 'barbero' &&
+      nombreNuevo &&
+      nombreAnterior &&
+      nombreNuevo !== nombreAnterior
     ) {
-      // Registra en el historial local y marca como notificado en este dispositivo para no duplicar toast
-      this.registrarLiberacion(empActual, cambios.ultima_vez_disponible, false);
+      try {
+        const bsId =
+          (empAnterior as any).barbershop_id || (await this.supabase.obtenerBarbershopId());
+        const patronAnterior = nombreAnterior.replace(/[%_]/g, '\\$&');
+        const { error: syncError } = await this.supabase.client
+          .from('turnos')
+          .update({ barbero: nombreNuevo })
+          .eq('barbershop_id', bsId)
+          .ilike('barbero', patronAnterior);
+
+        if (syncError) {
+          console.warn(
+            'Nombre actualizado, pero no se pudo sincronizar el historial en turnos:',
+            syncError
+          );
+        }
+      } catch (errSync) {
+        console.warn('Error sincronizando cambio de nombre en turnos:', errSync);
+      }
     }
 
-    this.empleados.update(lista => lista.map(e => (e.id === id ? { ...e, ...cambios } : e)));
+    const empActualizado = empAnterior ? { ...empAnterior, ...payload } : null;
+    if (
+      empActualizado &&
+      empActualizado.rol === 'barbero' &&
+      payload.estado_asistencia === 'disponible' &&
+      payload.ultima_vez_disponible
+    ) {
+      // Registra en el historial local y marca como notificado en este dispositivo para no duplicar toast
+      this.registrarLiberacion(empActualizado, payload.ultima_vez_disponible, false);
+    }
+
+    this.empleados.update(lista => lista.map(e => (e.id === id ? { ...e, ...payload } : e)));
   }
 
   async obtenerPortafolio(empleadoId: number) {

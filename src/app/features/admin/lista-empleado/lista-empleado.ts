@@ -75,7 +75,7 @@ export class ListaEmpleadoComponent implements OnInit {
     }
   }
 
-  // --- MOTOR DE METAS DEL EQUIPO ---
+  // --- MOTOR DE METAS DEL EQUIPO (dinámico desde Equipo de Trabajo) ---
   resumenMetasEquipo = computed(() => {
     const inicioStr = this.filtroAplicado().inicio.replace(/-/g, '');
     const finStr = this.filtroAplicado().fin.replace(/-/g, '');
@@ -106,28 +106,14 @@ export class ListaEmpleadoComponent implements OnInit {
           })
           .reduce((acc, t) => acc + Number(t.monto), 0);
 
-        // EXCEPCIÓN VIP: Lista de barberos con 50% fijo
-        const nombreMin = barbero.nombre.toLowerCase();
-        const vips = [
-          'cesar',
-          'isaac',
-          'jefferson',
-          'jose',
-          'eduardo',
-          'axel',
-          'willder',
-          'wilder',
-        ];
-        const esVIP = vips.some(vip => nombreMin.includes(vip));
-
-        const alcanzoMeta = totalGenerado >= 1200;
+        const regla = this.staffService.calcularReglaComision(barbero, totalGenerado);
 
         return {
           nombre: barbero.nombre,
           generado: totalGenerado,
-          metaAlcanzada: esVIP ? true : alcanzoMeta,
-          porcentaje: esVIP ? 50 : alcanzoMeta ? 50 : 45,
-          esExcepcion: esVIP,
+          metaAlcanzada: regla.metaAlcanzada,
+          porcentaje: regla.porcentaje,
+          esExcepcion: regla.esFijo50,
         };
       })
       .sort((a, b) => b.generado - a.generado);
@@ -163,7 +149,9 @@ export class ListaEmpleadoComponent implements OnInit {
 
   comisionesEmpleado = computed(() => {
     const filtro = this.filtroAplicado();
-    const empObj = this.barberos().find(e => this.mismoBarbero(e.nombre, filtro.empleado));
+    const empObj = this.staffService
+      .empleados()
+      .find(e => this.mismoBarbero(e.nombre, filtro.empleado));
     if (!empObj) return [];
     const inicioStr = filtro.inicio.replace(/-/g, '');
     const finStr = filtro.fin.replace(/-/g, '');
@@ -187,7 +175,9 @@ export class ListaEmpleadoComponent implements OnInit {
 
   ventasEmpleado = computed(() => {
     const filtro = this.filtroAplicado();
-    const empObj = this.barberos().find(e => this.mismoBarbero(e.nombre, filtro.empleado));
+    const empObj = this.staffService
+      .empleados()
+      .find(e => this.mismoBarbero(e.nombre, filtro.empleado));
     if (!empObj) return [];
     const inicioStr = filtro.inicio.replace(/-/g, '');
     const finStr = filtro.fin.replace(/-/g, '');
@@ -202,7 +192,9 @@ export class ListaEmpleadoComponent implements OnInit {
 
   adelantosEmpleado = computed(() => {
     const filtro = this.filtroAplicado();
-    const empObj = this.barberos().find(e => this.mismoBarbero(e.nombre, filtro.empleado));
+    const empObj = this.staffService
+      .empleados()
+      .find(e => this.mismoBarbero(e.nombre, filtro.empleado));
     if (!empObj) return [];
     const inicioStr = filtro.inicio.replace(/-/g, '');
     const finStr = filtro.fin.replace(/-/g, '');
@@ -222,27 +214,19 @@ export class ListaEmpleadoComponent implements OnInit {
     });
   });
 
-  // --- MATEMÁTICA FINAL (CÁLCULO AUTOMÁTICO DE META) ---
+  // --- MATEMÁTICA FINAL (dinámica desde Equipo de Trabajo) ---
   totalGeneradoEmpleado = computed(() =>
     this.turnosEmpleado().reduce((acc, t) => acc + Number(t.monto), 0)
   );
+
   porcentajeComisionEmpleado = computed(() => {
-    const empleado = this.filtroAplicado().empleado.toLowerCase();
-    const vips = [
-      'cesar',
-      'isaac',
-      'jefferson',
-      'jose',
-      'eduardo',
-      'axel',
-      'willder',
-      'wilder',
-    ];
-    if (vips.some(vip => empleado.includes(vip))) {
-      return 50;
-    }
-    return this.totalGeneradoEmpleado() >= 1200 ? 50 : 45;
+    const nombreEmpleado = this.filtroAplicado().empleado;
+    const empObj = this.staffService
+      .empleados()
+      .find(e => this.mismoBarbero(e.nombre, nombreEmpleado));
+    return this.staffService.calcularReglaComision(empObj, this.totalGeneradoEmpleado()).porcentaje;
   });
+
   comisionNetaEmpleado = computed(
     () => (this.totalGeneradoEmpleado() * this.porcentajeComisionEmpleado()) / 100
   );

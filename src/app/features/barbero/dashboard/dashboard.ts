@@ -30,6 +30,7 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
   nombreCompleto = signal<string>('');
   nombreCorto = signal<string>('Barbero');
   empleadoId = signal<number | null>(null);
+  private comisionFallback = signal<number | null>(null);
   isLiberacionesOpen = signal<boolean>(false);
 
   serviciosDisponibles = this.catalogoService.servicios;
@@ -214,7 +215,9 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
 
   async cargarDatosBarbero() {
     try {
-      const { data: { session } } = await this.supabase.client.auth.getSession();
+      const {
+        data: { session },
+      } = await this.supabase.client.auth.getSession();
       const email = session?.user?.email?.trim().toLowerCase();
       if (!email) return;
 
@@ -239,6 +242,9 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
         this.nombreCompleto.set(emp.nombre);
         this.nombreCorto.set(emp.nombre.split(' ')[0]);
         this.empleadoId.set(emp.id);
+        if (emp.comision !== undefined && emp.comision !== null) {
+          this.comisionFallback.set(Number(emp.comision));
+        }
         this.comisionesService.cargarTodas();
       } else if (error) {
         this.toast.show('No se pudo cargar tu perfil. Revisa tu conexión.', 'error');
@@ -248,7 +254,7 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
     }
   }
 
-  // --- LÓGICA DE METAS SEMANALES ---
+  // --- LÓGICA DE METAS Y COMISIÓN (dinámica desde Equipo de Trabajo) ---
   private obtenerRangoSemanaActual() {
     const d = new Date();
     const dia = d.getDay() === 0 ? 7 : d.getDay();
@@ -281,16 +287,29 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
       .reduce((acc, t) => acc + Number(t.monto), 0);
   });
 
-  esExcepcionVIP = computed(() => {
-    const nombreMin = this.nombreCompleto().toLowerCase();
-    const vips = ['cesar', 'isaac', 'jefferson', 'jose', 'eduardo', 'axel', 'willder', 'wilder'];
-    return vips.some(vip => nombreMin.includes(vip));
+  private empleadoActual = computed(() => {
+    const id = this.empleadoId();
+    if (id !== null) {
+      const porId = this.staffService.empleados().find(e => Number(e.id) === Number(id));
+      if (porId) return porId;
+    }
+    const nombre = this.nombreCompleto();
+    if (nombre) {
+      return this.staffService.empleados().find(e => this.mismoBarbero(e.nombre, nombre)) || null;
+    }
+    return null;
   });
 
-  comisionPorcentaje = computed(() => {
-    if (this.esExcepcionVIP()) return 50;
-    return this.totalGeneradoSemana() >= 1200 ? 50 : 45;
+  private reglaComision = computed(() => {
+    const emp = this.empleadoActual();
+    const referencia =
+      emp ?? (this.comisionFallback() !== null ? { comision: this.comisionFallback()! } : null);
+    return this.staffService.calcularReglaComision(referencia, this.totalGeneradoSemana());
   });
+
+  esExcepcionVIP = computed(() => this.reglaComision().esFijo50);
+
+  comisionPorcentaje = computed(() => this.reglaComision().porcentaje);
 
   // --- MODO PESIMISTA PARA ESTADO (sin perder puesto por clic repetido) ---
   async cambiarMiEstado(nuevoEstado: 'disponible' | 'pausa') {
@@ -515,12 +534,18 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
       .sort((a, b) => {
         const prioridad = (estado: string) => {
           switch (estado) {
-            case 'in_progress': return 1;
-            case 'pending': return 2;
-            case 'finished': return 3;
-            case 'completed': return 4;
-            case 'annulled': return 5;
-            default: return 6;
+            case 'in_progress':
+              return 1;
+            case 'pending':
+              return 2;
+            case 'finished':
+              return 3;
+            case 'completed':
+              return 4;
+            case 'annulled':
+              return 5;
+            default:
+              return 6;
           }
         };
         const pA = prioridad(a.estado);

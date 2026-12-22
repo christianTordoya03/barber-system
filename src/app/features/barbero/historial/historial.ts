@@ -24,6 +24,7 @@ export class BarberoHistorialComponent implements OnInit {
 
   nombreCompleto = signal<string>('');
   empleadoId = signal<number | null>(null);
+  private comisionFallback = signal<number | null>(null);
 
   hoyStrHtml = (() => {
     const d = new Date();
@@ -67,7 +68,9 @@ export class BarberoHistorialComponent implements OnInit {
 
   private async cargarBarberoActual() {
     try {
-      const { data: { session } } = await this.supabase.client.auth.getSession();
+      const {
+        data: { session },
+      } = await this.supabase.client.auth.getSession();
       const email = session?.user?.email?.trim().toLowerCase();
       if (!email) return;
 
@@ -83,13 +86,16 @@ export class BarberoHistorialComponent implements OnInit {
 
       const { data: emp } = await this.supabase.client
         .from('empleados')
-        .select('id, nombre')
+        .select('id, nombre, comision')
         .ilike('email', email)
         .maybeSingle();
 
       if (emp?.id !== undefined) {
         this.nombreCompleto.set(emp.nombre);
         this.empleadoId.set(emp.id);
+        if (emp.comision !== undefined && emp.comision !== null) {
+          this.comisionFallback.set(Number(emp.comision));
+        }
         this.comisionesService.cargarTodas();
       }
     } catch (e) {
@@ -253,27 +259,37 @@ export class BarberoHistorialComponent implements OnInit {
   });
 
   // =========================================
-  // METAS Y EXCEPCIONES
+  // METAS Y COMISIÓN (dinámica desde Equipo de Trabajo)
   // =========================================
   totalProducido = computed(() =>
     this.turnosFiltrados().reduce((acc, t) => acc + Number(t.monto), 0)
   );
 
-  esExcepcionVIP = computed(() => {
-    const nombreMin = this.nombreCompleto().toLowerCase();
-    const vips = ['cesar', 'isaac', 'jefferson', 'jose', 'eduardo', 'axel', 'willder', 'wilder'];
-    return vips.some(vip => nombreMin.includes(vip));
+  private empleadoActual = computed(() => {
+    const id = this.empleadoId();
+    if (id !== null) {
+      const porId = this.staffService.empleados().find(e => Number(e.id) === Number(id));
+      if (porId) return porId;
+    }
+    const nombre = this.nombreCompleto();
+    if (nombre) {
+      return this.staffService.empleados().find(e => this.mismoBarbero(e.nombre, nombre)) || null;
+    }
+    return null;
   });
 
-  comisionPorcentaje = computed(() => {
-    if (this.esExcepcionVIP()) return 50;
-    return this.totalProducido() >= 1200 ? 50 : 45;
+  private reglaComision = computed(() => {
+    const emp = this.empleadoActual();
+    const referencia =
+      emp ?? (this.comisionFallback() !== null ? { comision: this.comisionFallback()! } : null);
+    return this.staffService.calcularReglaComision(referencia, this.totalProducido());
   });
 
-  faltaParaMeta = computed(() => {
-    if (this.esExcepcionVIP() || this.totalProducido() >= 1200) return 0;
-    return 1200 - this.totalProducido();
-  });
+  esExcepcionVIP = computed(() => this.reglaComision().esFijo50);
+
+  comisionPorcentaje = computed(() => this.reglaComision().porcentaje);
+
+  faltaParaMeta = computed(() => this.reglaComision().faltaParaMeta);
 
   comisionNeta = computed(() => (this.totalProducido() * this.comisionPorcentaje()) / 100);
 

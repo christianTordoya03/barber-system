@@ -73,17 +73,6 @@ export class DashboardComponent implements OnInit, OnDestroy {
     if (this.intervalId) clearInterval(this.intervalId);
   }
 
-  private readonly VIPS_50 = [
-    'cesar',
-    'isaac',
-    'jefferson',
-    'jose',
-    'eduardo',
-    'axel',
-    'willder',
-    'wilder',
-  ];
-
   private mismoBarbero(a?: string, b?: string): boolean {
     return (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
   }
@@ -208,13 +197,12 @@ export class DashboardComponent implements OnInit, OnDestroy {
 
   private obtenerPorcentajeBarbero(nombreBarbero: string): number {
     const nombreMin = (nombreBarbero || '').trim().toLowerCase();
-
-    if (this.VIPS_50.some(vip => nombreMin.includes(vip))) {
-      return 50;
-    }
-
+    const empObj = this.staffService
+      .empleados()
+      .find(e => this.mismoBarbero(e.nombre, nombreBarbero));
     const acumuladoSemana = this.totalSemanalPorBarbero().get(nombreMin) || 0;
-    return acumuladoSemana >= 1200 ? 50 : 45;
+
+    return this.staffService.calcularReglaComision(empObj, acumuladoSemana).porcentaje;
   }
 
   formatearFechaCard(fechaStr: string): string {

@@ -1,7 +1,8 @@
-import { Component, inject, signal, OnInit } from '@angular/core';
+import { Component, effect, inject, signal, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RouterModule, Router } from '@angular/router';
 import { SupabaseService } from '../../../core/supabase/supabase';
+import { PushNotificationService } from '../../../core/services/push-notification';
 import { ModalConfirmComponent } from '../../../shared/ui/modal-confirm/modal-confirm';
 
 @Component({
@@ -12,9 +13,11 @@ import { ModalConfirmComponent } from '../../../shared/ui/modal-confirm/modal-co
 })
 export class AdminLayoutComponent implements OnInit {
   public supabase = inject(SupabaseService);
+  public push = inject(PushNotificationService);
   private router = inject(Router);
 
   isMobileMenuOpen = signal<boolean>(false);
+  pushListo = signal<boolean>(false);
   confirmConfig = signal({
     isOpen: false,
     title: '',
@@ -25,11 +28,24 @@ export class AdminLayoutComponent implements OnInit {
   });
   esAdmin = signal<boolean>(false);
 
+  constructor() {
+    // Revalida el permiso/suscripción cuando el usuario vuelve a la app
+    effect(() => {
+      if (this.supabase.syncTick() > 0 && this.pushListo()) {
+        this.push.sincronizarEstado();
+      }
+    });
+  }
+
   async ngOnInit() {
     await this.supabase.obtenerBarbershopId();
 
     const rol = await this.supabase.obtenerRolActual();
     this.esAdmin.set(rol === 'admin');
+
+    this.push
+      .sincronizarEstado()
+      .finally(() => this.pushListo.set(true));
 
     await this.limpiarCitasFantasmas();
   }
@@ -86,6 +102,7 @@ export class AdminLayoutComponent implements OnInit {
       confirmText: 'Sí, Salir',
       action: async () => {
         this.cerrarConfirmacion();
+        await this.push.limpiarAlCerrarSesion();
         sessionStorage.clear();
         await this.supabase.client.auth.signOut();
         this.router.navigate(['/login']);

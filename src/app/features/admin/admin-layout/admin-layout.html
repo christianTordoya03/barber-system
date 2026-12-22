@@ -2,7 +2,7 @@
   class="h-screen flex bg-zinc-50 dark:bg-black text-zinc-900 dark:text-white overflow-hidden font-sans selection:bg-blue-500 selection:text-white transition-colors duration-300">
 
   <!-- ============================================== -->
-  <!-- SIDEBAR DE ESCRITORIO (Se mantiene intacto)    -->
+  <!-- SIDEBAR DE ESCRITORIO                          -->
   <!-- ============================================== -->
   <aside
     class="hidden md:flex flex-col w-64 bg-white dark:bg-[#111111] border-r border-zinc-200 dark:border-zinc-800 relative transition-colors duration-300">
@@ -37,12 +37,10 @@
 
       <a routerLink="/admin/clientes" routerLinkActive="bg-zinc-800 text-white"
         class="flex items-center gap-3 px-4 py-3 text-sm font-bold text-zinc-400 hover:text-white hover:bg-zinc-800/50 rounded-xl transition-colors cursor-pointer">
-
         <svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
             d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
         </svg>
-
         Clientes
       </a>
       @if (esAdmin()) {
@@ -160,6 +158,45 @@
       </div>
     </header>
 
+    <!-- Banner de Activación de Alertas Push (desaparece una vez activadas) -->
+    @if (pushListo() && !push.isSubscribed()) {
+      @if (push.necesitaInstalarIOS()) {
+        <div class="shrink-0 bg-amber-50 dark:bg-amber-500/10 border-b border-amber-200 dark:border-amber-500/30 px-4 py-2.5 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+            <svg class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+            </svg>
+            <span>Para recibir alertas en iPhone, toca <strong>Compartir → Agregar a inicio</strong> y abre la app instalada.</span>
+          </div>
+        </div>
+      } @else if (push.permisoDenegado()) {
+        <div class="shrink-0 bg-red-50 dark:bg-red-500/10 border-b border-red-200 dark:border-red-500/30 px-4 py-2.5 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5 text-xs font-semibold text-red-700 dark:text-red-300">
+            <svg class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                d="M12 9v2m0 4h.01M10.29 3.86l-7.1 12.27A2 2 0 004.91 19h14.18a2 2 0 001.72-2.87l-7.1-12.27a2 2 0 00-3.42 0z" />
+            </svg>
+            <span>Notificaciones bloqueadas. Habilítalas en los ajustes del navegador para recibir alertas de inicio y fin de turnos.</span>
+          </div>
+        </div>
+      } @else if (push.isSupported()) {
+        <div class="shrink-0 bg-blue-600 text-white px-4 py-2.5 flex items-center justify-between gap-3 shadow-sm">
+          <div class="flex items-center gap-2.5 text-xs sm:text-sm font-semibold min-w-0">
+            <svg class="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+            </svg>
+            <span class="truncate">Activa las alertas para recibir avisos al instante cuando inicien o finalicen turnos.</span>
+          </div>
+          <button (click)="push.activarNotificaciones()" [disabled]="push.isLoading()"
+            class="shrink-0 px-3.5 py-1.5 rounded-xl bg-white text-blue-700 hover:bg-blue-50 text-xs font-black transition-all active:scale-95 disabled:opacity-60 cursor-pointer shadow-sm">
+            {{ push.isLoading() ? 'Activando...' : 'Activar alertas' }}
+          </button>
+        </div>
+      }
+    }
+
     <div class="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 pb-24 md:pb-8 scroll-smooth">
       <router-outlet></router-outlet>
     </div>
@@ -224,17 +261,14 @@
   <!-- ============================================== -->
   @if (isMobileMenuOpen()) {
   <div class="md:hidden fixed inset-0 z-[100] flex flex-col justify-end">
-    <!-- Fondo oscuro -->
     <div class="absolute inset-0 bg-zinc-900/60 dark:bg-black/80 backdrop-blur-sm transition-opacity animate-fade-in"
       (click)="isMobileMenuOpen.set(false)"></div>
 
-    <!-- Panel que sube -->
     <div
       class="relative bg-white dark:bg-[#111111] rounded-t-3xl w-full pb-safe border-t border-zinc-200 dark:border-zinc-800 shadow-[0_-10px_40px_rgba(0,0,0,0.1)] animate-fade-in-up">
       <div class="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-red-600 via-gray-200 to-blue-600 rounded-t-3xl">
       </div>
 
-      <!-- Barra superior indicadora de arrastre -->
       <div class="w-full flex justify-center pt-3 pb-1" (click)="isMobileMenuOpen.set(false)">
         <div class="w-12 h-1.5 bg-zinc-300 dark:bg-zinc-700 rounded-full"></div>
       </div>

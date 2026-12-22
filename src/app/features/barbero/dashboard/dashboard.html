@@ -1,11 +1,55 @@
 <div class="max-w-7xl mx-auto animate-fade-in-up mt-4 sm:mt-8 px-4 sm:px-6 lg:px-8">
 
-  <div class="mb-6 flex justify-between items-end">
+  <div class="mb-6 flex justify-between items-end gap-3">
     <div>
       <h1 class="text-3xl font-black text-zinc-900 dark:text-white tracking-tight">¡A darle, {{ nombreCorto() }}!</h1>
       <p class="text-zinc-500 dark:text-zinc-400 text-sm font-medium mt-1">Este es tu panel de control de hoy.</p>
     </div>
+
+    <button (click)="toggleLiberaciones()"
+      class="relative inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-white dark:bg-[#111111] border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-blue-500/50 transition-colors cursor-pointer shadow-sm shrink-0">
+      <svg class="h-4 w-4 text-blue-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+          d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+      </svg>
+      <span class="hidden sm:inline">Liberaciones</span>
+      @if (staffService.liberacionesNoLeidas() > 0) {
+        <span class="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-blue-600 text-white text-[10px] font-black">
+          {{ staffService.liberacionesNoLeidas() }}
+        </span>
+      }
+    </button>
   </div>
+
+  @if (isLiberacionesOpen()) {
+    <div class="mb-6 bg-white dark:bg-[#111111] rounded-2xl p-4 border border-blue-200 dark:border-blue-500/30 shadow-lg animate-fade-in-up">
+      <div class="flex items-center justify-between mb-3">
+        <p class="text-xs font-black uppercase tracking-wider text-blue-600 dark:text-blue-400">
+          Registro de liberaciones de hoy
+        </p>
+        <button (click)="isLiberacionesOpen.set(false)" class="text-xs font-bold text-zinc-400 hover:text-zinc-600 dark:hover:text-white">
+          Cerrar
+        </button>
+      </div>
+
+      @if (staffService.liberacionesHoy().length > 0) {
+        <div class="space-y-2 max-h-48 overflow-y-auto pr-1">
+          @for (item of staffService.liberacionesHoy(); track item.id) {
+            <div class="flex items-center justify-between text-xs py-2 px-3 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-100 dark:border-zinc-800">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="w-2 h-2 rounded-full bg-green-500 shrink-0"></span>
+                <span class="font-bold text-zinc-900 dark:text-white truncate">{{ item.nombre.split(' ')[0] }}</span>
+                <span class="text-zinc-500 dark:text-zinc-400 truncate">liberó turno</span>
+              </div>
+              <span class="font-mono font-bold text-zinc-600 dark:text-zinc-300 shrink-0 ml-2">{{ item.horaTexto }}</span>
+            </div>
+          }
+        </div>
+      } @else {
+        <p class="text-xs text-zinc-500 dark:text-zinc-400 py-2">Aún no hay liberaciones registradas hoy.</p>
+      }
+    </div>
+  }
 
   <div
     class="mb-8 bg-white dark:bg-[#111111] rounded-3xl p-5 border border-zinc-200 dark:border-zinc-800 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors">
@@ -30,7 +74,16 @@
       </div>
       <div>
         <p class="text-xs font-bold text-zinc-500 uppercase tracking-wider mb-0.5">Tu Estado Actual</p>
-        <h2 class="text-xl font-black text-zinc-900 dark:text-white capitalize">{{ miEstado() }}</h2>
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="text-xl font-black text-zinc-900 dark:text-white capitalize">{{ miEstado() }}</h2>
+          @if (miEstado() === 'disponible' && miPosicionCola()) {
+            <span
+              class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-black bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400 border border-green-200 dark:border-green-500/30">
+              <span class="h-4 w-4 rounded-full bg-green-600 text-white text-[10px] inline-flex items-center justify-center">{{ miPosicionCola() }}</span>
+              Turno {{ miPosicionTexto() }} en fila
+            </span>
+          }
+        </div>
       </div>
     </div>
 

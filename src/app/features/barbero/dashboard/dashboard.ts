@@ -20,7 +20,7 @@ import { Turno } from '../../../core/models/marina';
 export class BarberoDashboardComponent implements OnInit, OnDestroy {
   private fb = inject(FormBuilder);
   private turnosService = inject(TurnosService);
-  private staffService = inject(StaffService);
+  public staffService = inject(StaffService);
   private gastosService = inject(GastosService);
   private supabase = inject(SupabaseService);
   private toast = inject(ToastService);
@@ -30,6 +30,7 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
   nombreCompleto = signal<string>('');
   nombreCorto = signal<string>('Barbero');
   empleadoId = signal<number | null>(null);
+  isLiberacionesOpen = signal<boolean>(false);
 
   serviciosDisponibles = this.catalogoService.servicios;
 
@@ -47,6 +48,27 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
 
   private mismoBarbero(a?: string, b?: string): boolean {
     return (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
+  }
+
+  private tieneOtroCorteEnCurso(excluirTurnoId: number): boolean {
+    const nombre = this.nombreCompleto();
+    if (!nombre) return false;
+    return this.turnosService
+      .turnos()
+      .some(
+        t =>
+          t.id !== excluirTurnoId &&
+          this.mismoBarbero(t.barbero, nombre) &&
+          t.estado === 'in_progress'
+      );
+  }
+
+  toggleLiberaciones() {
+    const nuevoEstado = !this.isLiberacionesOpen();
+    this.isLiberacionesOpen.set(nuevoEstado);
+    if (nuevoEstado) {
+      this.staffService.marcarLiberacionesLeidas();
+    }
   }
 
   listaComisiones = computed(() => {
@@ -70,6 +92,43 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
   miEstado = computed(() => {
     const emp = this.staffService.empleados().find(e => e.id === this.empleadoId());
     return emp?.estado_asistencia || 'descanso';
+  });
+
+  // Posición exacta en la cola de atención (misma regla que orden-atencion.ts)
+  miPosicionCola = computed<number | null>(() => {
+    const idActual = this.empleadoId();
+    if (idActual === null || this.miEstado() !== 'disponible') return null;
+
+    const disponiblesOrdenados = this.staffService
+      .empleados()
+      .filter(e => e.rol === 'barbero' && e.activo && e.estado_asistencia === 'disponible')
+      .sort((a, b) => {
+        const timeA = a.ultima_vez_disponible ? new Date(a.ultima_vez_disponible).getTime() : 0;
+        const timeB = b.ultima_vez_disponible ? new Date(b.ultima_vez_disponible).getTime() : 0;
+        if (timeA !== timeB) return timeA - timeB;
+        return (a.id || 0) - (b.id || 0);
+      });
+
+    const idx = disponiblesOrdenados.findIndex(e => Number(e.id) === Number(idActual));
+    return idx >= 0 ? idx + 1 : null;
+  });
+
+  miPosicionTexto = computed<string>(() => {
+    const pos = this.miPosicionCola();
+    if (!pos) return '';
+    const ordinales: Record<number, string> = {
+      1: '1ro',
+      2: '2do',
+      3: '3ro',
+      4: '4to',
+      5: '5to',
+      6: '6to',
+      7: '7mo',
+      8: '8vo',
+      9: '9no',
+      10: '10mo',
+    };
+    return ordinales[pos] || `${pos}°`;
   });
 
   confirmConfig = signal({
@@ -113,7 +172,6 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
       if (s) this.editForm.patchValue({ monto: s.precio }, { emitEvent: false });
     });
 
-    // Hidratación reactiva del perfil del barbero (inmune a race conditions y reconexiones)
     effect(() => {
       const email = this.supabase.session()?.user?.email?.trim().toLowerCase();
       const lista = this.staffService.empleados();
@@ -127,7 +185,6 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
       }
     });
 
-    // Si falló la carga inicial por microcorte, reintenta al reconectar
     effect(() => {
       if (this.supabase.syncTick() > 0 && this.empleadoId() === null) {
         this.cargarDatosBarbero();
@@ -235,9 +292,11 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
     return this.totalGeneradoSemana() >= 1200 ? 50 : 45;
   });
 
-  // --- MODO PESIMISTA PARA ESTADO ---
+  // --- MODO PESIMISTA PARA ESTADO (sin perder puesto por clic repetido) ---
   async cambiarMiEstado(nuevoEstado: 'disponible' | 'pausa') {
     if (this.procesandoAccion) return;
+    if (this.miEstado() === nuevoEstado || this.miEstado() === 'ocupado') return;
+
     const idActual = this.empleadoId();
     if (idActual === null) return;
 
@@ -594,7 +653,7 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
         try {
           await this.turnosService.actualizarTurno(turno.id, { estado: 'finished' });
           const idActual = this.empleadoId();
-          if (idActual !== null) {
+          if (idActual !== null && !this.tieneOtroCorteEnCurso(turno.id)) {
             try {
               await this.staffService.actualizarEmpleado(idActual, {
                 estado_asistencia: 'disponible',
@@ -749,7 +808,11 @@ export class BarberoDashboardComponent implements OnInit, OnDestroy {
           await this.turnosService.actualizarTurno(id, { estado: 'annulled' });
 
           const idActual = this.empleadoId();
-          if (turno?.estado === 'in_progress' && idActual !== null) {
+          if (
+            turno?.estado === 'in_progress' &&
+            idActual !== null &&
+            !this.tieneOtroCorteEnCurso(id)
+          ) {
             try {
               await this.staffService.actualizarEmpleado(idActual, {
                 estado_asistencia: 'disponible',

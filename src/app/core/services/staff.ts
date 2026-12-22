@@ -1,20 +1,37 @@
 import { effect, inject, Injectable, signal } from '@angular/core';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { SupabaseService } from '../supabase/supabase';
+import { ToastService } from './toast';
 import { Empleado, TrabajoPortafolio } from '../models/marina';
+
+export interface LiberacionTurno {
+  id: string;
+  empleadoId: number;
+  nombre: string;
+  horaIso: string;
+  horaTexto: string;
+}
 
 @Injectable({ providedIn: 'root' })
 export class StaffService {
   private supabase = inject(SupabaseService);
+  private toast = inject(ToastService);
+
   empleados = signal<Empleado[]>([]);
+  liberacionesHoy = signal<LiberacionTurno[]>([]);
+  liberacionesNoLeidas = signal<number>(0);
 
   private channel: RealtimeChannel | null = null;
   private reconnectTimer: any = null;
   private debounceTimer: any = null;
   private requestSeq = 0;
   private lastAutoResetDay = '';
+  private inicializado = false;
+  private notificadosSet = new Set<string>();
+  private diaStorageActual = '';
 
   constructor() {
+    this.cargarHistorialLocal();
     this.cargarEmpleados();
     this.conectarRealTime();
 
@@ -25,6 +42,120 @@ export class StaffService {
         this.asegurarCanalVivo();
       }
     });
+  }
+
+  private obtenerClaveDia(): string {
+    const d = new Date();
+    return `${d.getFullYear()}-${(d.getMonth() + 1).toString().padStart(2, '0')}-${d.getDate().toString().padStart(2, '0')}`;
+  }
+
+  private esDeHoy(isoStr?: string | null): boolean {
+    if (!isoStr) return false;
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return false;
+    return d.toDateString() === new Date().toDateString();
+  }
+
+  private formatearHora(isoStr: string): string {
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('es-PE', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  }
+
+  private enPanelInterno(): boolean {
+    if (typeof window === 'undefined') return false;
+    const path = window.location.pathname || '';
+    return path.startsWith('/admin') || path.startsWith('/barbero');
+  }
+
+  private cargarHistorialLocal() {
+    if (typeof window === 'undefined') return;
+    const hoyKey = this.obtenerClaveDia();
+    this.diaStorageActual = hoyKey;
+    const storageKey = `el_serbio_liberaciones_${hoyKey}`;
+
+    try {
+      // Limpia llaves de días anteriores
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('el_serbio_liberaciones_') && k !== storageKey) {
+          localStorage.removeItem(k);
+        }
+      }
+
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as LiberacionTurno[];
+        if (Array.isArray(parsed)) {
+          this.liberacionesHoy.set(parsed);
+          parsed.forEach(item => this.notificadosSet.add(item.id));
+        }
+      }
+    } catch {
+      // Ignora errores de almacenamiento privado
+    }
+  }
+
+  private guardarHistorialLocal(lista: LiberacionTurno[]) {
+    if (typeof window === 'undefined') return;
+    const hoyKey = this.obtenerClaveDia();
+    if (this.diaStorageActual !== hoyKey) {
+      this.diaStorageActual = hoyKey;
+      this.notificadosSet.clear();
+    }
+    try {
+      localStorage.setItem(`el_serbio_liberaciones_${hoyKey}`, JSON.stringify(lista.slice(0, 40)));
+    } catch {
+      // Ignora cuota llena
+    }
+  }
+
+  private registrarLiberacion(emp: Empleado, horaIso: string, emitirToast: boolean) {
+    if (!emp?.id || !horaIso || !this.esDeHoy(horaIso)) return;
+
+    const clave = `${emp.id}_${horaIso}`;
+    const horaTexto = this.formatearHora(horaIso);
+    const primerNombre = (emp.nombre || 'Barbero').trim().split(' ')[0];
+
+    this.notificadosSet.add(clave);
+
+    this.liberacionesHoy.update(actuales => {
+      if (actuales.some(item => item.id === clave)) return actuales;
+      const nueva: LiberacionTurno = {
+        id: clave,
+        empleadoId: emp.id,
+        nombre: emp.nombre,
+        horaIso,
+        horaTexto,
+      };
+      const ordenada = [nueva, ...actuales]
+        .filter(item => this.esDeHoy(item.horaIso))
+        .sort((a, b) => new Date(b.horaIso).getTime() - new Date(a.horaIso).getTime())
+        .slice(0, 40);
+      this.guardarHistorialLocal(ordenada);
+      return ordenada;
+    });
+
+    if (emitirToast && this.enPanelInterno()) {
+      this.liberacionesNoLeidas.update(n => n + 1);
+      const emailActual = this.supabase.session()?.user?.email?.trim().toLowerCase();
+      const esElMismoBarbero =
+        !!emailActual && emailActual === (emp.email || '').trim().toLowerCase();
+
+      const mensaje = esElMismoBarbero
+        ? `Tu turno fue liberado · ${horaTexto}`
+        : `${primerNombre} liberó turno · ${horaTexto}`;
+
+      this.toast.showInfo(mensaje, 6500);
+    }
+  }
+
+  public marcarLiberacionesLeidas() {
+    this.liberacionesNoLeidas.set(0);
   }
 
   private programarRecarga(ms = 250) {
@@ -47,7 +178,59 @@ export class StaffService {
       if (error || !data) return;
 
       const empleadosLista = data as Empleado[];
+
       if (seq === this.requestSeq) {
+        const anteriores = this.empleados();
+        const hoyKey = this.obtenerClaveDia();
+
+        if (this.diaStorageActual !== hoyKey) {
+          this.diaStorageActual = hoyKey;
+          this.notificadosSet.clear();
+          this.liberacionesHoy.set([]);
+          this.liberacionesNoLeidas.set(0);
+        }
+
+        if (!this.inicializado) {
+          this.inicializado = true;
+          // Sembrado silencioso del registro del día (sin disparar popups al abrir la app)
+          for (const emp of empleadosLista) {
+            if (
+              emp.rol === 'barbero' &&
+              emp.activo !== false &&
+              emp.ultima_vez_disponible &&
+              this.esDeHoy(emp.ultima_vez_disponible)
+            ) {
+              this.registrarLiberacion(emp, emp.ultima_vez_disponible, false);
+            }
+          }
+        } else {
+          // Detección en tiempo real (o tras desbloquear el celular)
+          for (const emp of empleadosLista) {
+            if (
+              emp.rol !== 'barbero' ||
+              emp.activo === false ||
+              emp.estado_asistencia !== 'disponible' ||
+              !emp.ultima_vez_disponible ||
+              !this.esDeHoy(emp.ultima_vez_disponible)
+            ) {
+              continue;
+            }
+
+            const clave = `${emp.id}_${emp.ultima_vez_disponible}`;
+            if (this.notificadosSet.has(clave)) continue;
+
+            const prev = anteriores.find(a => a.id === emp.id);
+            const cambioADisponible =
+              !prev ||
+              prev.estado_asistencia !== 'disponible' ||
+              prev.ultima_vez_disponible !== emp.ultima_vez_disponible;
+
+            if (cambioADisponible) {
+              this.registrarLiberacion(emp, emp.ultima_vez_disponible, true);
+            }
+          }
+        }
+
         this.empleados.set(empleadosLista);
       }
 
@@ -56,7 +239,11 @@ export class StaffService {
       if (this.lastAutoResetDay !== hoyStr && this.supabase.session()) {
         const idsAResetear = empleadosLista
           .filter(emp => {
-            if (emp.rol !== 'barbero' || emp.estado_asistencia === 'descanso' || !emp.ultima_vez_disponible) {
+            if (
+              emp.rol !== 'barbero' ||
+              emp.estado_asistencia === 'descanso' ||
+              !emp.ultima_vez_disponible
+            ) {
               return false;
             }
             return new Date(emp.ultima_vez_disponible).toDateString() !== hoyStr;
@@ -73,7 +260,9 @@ export class StaffService {
 
           if (!resetError) {
             this.empleados.update(lista =>
-              lista.map(e => (idsAResetear.includes(e.id) ? { ...e, estado_asistencia: 'descanso' } : e))
+              lista.map(e =>
+                idsAResetear.includes(e.id) ? { ...e, estado_asistencia: 'descanso' } : e
+              )
             );
           }
         }
@@ -167,6 +356,17 @@ export class StaffService {
       console.error('Error actualizando empleado:', resultado.error);
       await this.cargarEmpleados();
       throw resultado.error;
+    }
+
+    const empActual = this.empleados().find(e => e.id === id);
+    if (
+      empActual &&
+      empActual.rol === 'barbero' &&
+      cambios.estado_asistencia === 'disponible' &&
+      cambios.ultima_vez_disponible
+    ) {
+      // Registra en el historial local y marca como notificado en este dispositivo para no duplicar toast
+      this.registrarLiberacion(empActual, cambios.ultima_vez_disponible, false);
     }
 
     this.empleados.update(lista => lista.map(e => (e.id === id ? { ...e, ...cambios } : e)));

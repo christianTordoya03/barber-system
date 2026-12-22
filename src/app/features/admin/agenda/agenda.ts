@@ -67,6 +67,17 @@ export class AgendaComponent implements OnInit, OnDestroy {
     return (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
   }
 
+  private tieneOtroCorteEnCurso(nombreBarbero: string, excluirTurnoId: number): boolean {
+    return this.turnosService
+      .turnos()
+      .some(
+        t =>
+          t.id !== excluirTurnoId &&
+          this.mismoBarbero(t.barbero, nombreBarbero) &&
+          t.estado === 'in_progress'
+      );
+  }
+
   ngOnInit() {
     this.buscar();
 
@@ -389,9 +400,11 @@ export class AgendaComponent implements OnInit, OnDestroy {
         try {
           await this.turnosService.actualizarTurno(turno.id, { estado: 'annulled' });
 
+          // Solo libera si estaba en curso y no tiene otro corte activo
           if (
             turno.barbero &&
-            (turno.estado === 'in_progress' || turno.estado === 'finished')
+            turno.estado === 'in_progress' &&
+            !this.tieneOtroCorteEnCurso(turno.barbero, turno.id)
           ) {
             const barberoObj = this.staffService
               .empleados()

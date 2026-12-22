@@ -88,6 +88,17 @@ export class DashboardComponent implements OnInit, OnDestroy {
     return (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
   }
 
+  private tieneOtroCorteEnCurso(nombreBarbero: string, excluirTurnoId: number): boolean {
+    return this.turnosService
+      .turnos()
+      .some(
+        t =>
+          t.id !== excluirTurnoId &&
+          this.mismoBarbero(t.barbero, nombreBarbero) &&
+          t.estado === 'in_progress'
+      );
+  }
+
   getDuracionServicio(nombreServicio: string): number {
     const srv = this.servicios().find(s => s.nombre === nombreServicio);
     return srv?.duracion || 30;
@@ -160,7 +171,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
 
   private obtenerRangoSemanaActualVal(): { inicioVal: number; finVal: number } {
     const d = new Date();
-    const dia = d.getDay() === 0 ? 7 : d.getDay(); // Domingo = 7
+    const dia = d.getDay() === 0 ? 7 : d.getDay();
 
     const lunes = new Date(d);
     lunes.setDate(d.getDate() - dia + 1);
@@ -198,12 +209,10 @@ export class DashboardComponent implements OnInit, OnDestroy {
   private obtenerPorcentajeBarbero(nombreBarbero: string): number {
     const nombreMin = (nombreBarbero || '').trim().toLowerCase();
 
-    // 1. Barberos VIP: siempre 50% (ignora lo que diga la columna comision en BD)
     if (this.VIPS_50.some(vip => nombreMin.includes(vip))) {
       return 50;
     }
 
-    // 2. Resto de barberos: regla de meta semanal S/ 1,200
     const acumuladoSemana = this.totalSemanalPorBarbero().get(nombreMin) || 0;
     return acumuladoSemana >= 1200 ? 50 : 45;
   }
@@ -401,7 +410,6 @@ export class DashboardComponent implements OnInit, OnDestroy {
     });
   }
 
-  // --- MODO PESIMISTA: INICIAR TURNO MANUAL ---
   iniciarTurnoManual(id: number) {
     const turno = this.turnosService.turnos().find(t => t.id === id);
     if (!turno) return;
@@ -468,18 +476,17 @@ export class DashboardComponent implements OnInit, OnDestroy {
     setTimeout(() => this.cobroSeleccionado.set(null), 300);
   }
 
-  // --- MODO PESIMISTA: COBRAR TICKET ---
   async confirmarCobro(metodo: string) {
     if (this.procesandoCobro) return;
     const id = this.cobroSeleccionado()?.id;
     if (!id) return;
 
     const turno = this.ultimosMovimientos().find(t => t.id === id);
+    const estadoPrevio = turno?.estado;
     const montoFinal = metodo === 'Canje' ? 0 : turno?.monto || 0;
     this.procesandoCobro = true;
 
     try {
-      // 1. Actualizar turno esperando confirmación de Supabase
       await this.turnosService.actualizarTurno(id, {
         estado: 'completed',
         fecha: new Date().toLocaleString('es-PE'),
@@ -487,10 +494,14 @@ export class DashboardComponent implements OnInit, OnDestroy {
         monto: montoFinal,
       });
 
-      // 2. Fidelización (suspendida temporalmente)
-
-      // 3. Liberar barbero (aislado para no informar falso error de cobro)
-      if (turno && turno.barbero) {
+      // Solo libera si se cobró directo desde 'in_progress' y no tiene otro corte activo.
+      // Si ya estaba 'finished', conserva su posición original en la fila.
+      if (
+        turno &&
+        turno.barbero &&
+        estadoPrevio === 'in_progress' &&
+        !this.tieneOtroCorteEnCurso(turno.barbero, id)
+      ) {
         const barberoObj = this.staffService
           .empleados()
           .find(e => this.mismoBarbero(e.nombre, turno.barbero));
@@ -582,7 +593,6 @@ export class DashboardComponent implements OnInit, OnDestroy {
     }
   }
 
-  // --- MODO PESIMISTA: GUARDAR EDICIÓN ---
   async guardarEdicion() {
     if (this.editForm.invalid) return;
     const val = this.editForm.getRawValue();
@@ -621,7 +631,6 @@ export class DashboardComponent implements OnInit, OnDestroy {
     }
   }
 
-  // --- MODO PESIMISTA: ANULAR COBRO ---
   anularCobro(id: number) {
     const turno = this.turnosService.turnos().find(t => t.id === id);
 
@@ -653,10 +662,12 @@ export class DashboardComponent implements OnInit, OnDestroy {
         try {
           await this.turnosService.actualizarTurno(id, { estado: 'annulled' });
 
+          // Solo libera si estaba en curso y no tiene otro corte activo
           if (
             turno &&
             turno.barbero &&
-            (turno.estado === 'in_progress' || turno.estado === 'finished')
+            turno.estado === 'in_progress' &&
+            !this.tieneOtroCorteEnCurso(turno.barbero, id)
           ) {
             const barberoObj = this.staffService
               .empleados()
@@ -683,7 +694,6 @@ export class DashboardComponent implements OnInit, OnDestroy {
     });
   }
 
-  // --- MODO PESIMISTA: RESTAURAR COBRO ---
   restaurarCobro(id: number) {
     if (!this.esAdmin()) {
       this.toastService.show(

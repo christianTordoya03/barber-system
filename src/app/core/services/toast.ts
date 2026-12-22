@@ -1,28 +1,30 @@
 import { Injectable, signal } from '@angular/core';
 
+export type ToastType = 'success' | 'error' | 'warning' | 'info';
+
 export interface Toast {
   id: number;
   message: string;
-  type: 'success' | 'error' | 'warning'; // <-- Añadimos 'warning'
+  type: ToastType;
 }
 
 @Injectable({
-  providedIn: 'root'
+  providedIn: 'root',
 })
 export class ToastService {
   toasts = signal<Toast[]>([]);
+  private seq = 0;
 
-  show(message: string, type: 'success' | 'error' | 'warning' = 'success') {
-    const id = Date.now();
+  show(message: string, type: ToastType = 'success', durationMs?: number) {
+    const id = Date.now() * 1000 + (++this.seq % 1000);
     this.toasts.update(current => [...current, { id, message, type }]);
-    
-    // Se elimina automáticamente después de 3.5 segundos
+
+    const tiempo = durationMs ?? (type === 'info' ? 6000 : 3500);
     setTimeout(() => {
       this.remove(id);
-    }, 3500);
+    }, tiempo);
   }
 
-  // Métodos de conveniencia añadidos
   showSuccess(message: string) {
     this.show(message, 'success');
   }
@@ -33,6 +35,10 @@ export class ToastService {
 
   showWarning(message: string) {
     this.show(message, 'warning');
+  }
+
+  showInfo(message: string, durationMs = 6000) {
+    this.show(message, 'info', durationMs);
   }
 
   remove(id: number) {

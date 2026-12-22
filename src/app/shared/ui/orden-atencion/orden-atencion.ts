@@ -20,6 +20,8 @@ export class OrdenAtencionComponent {
   toastService = inject(ToastService);
   turnosService = inject(TurnosService);
 
+  isLiberacionesOpen = signal<boolean>(false);
+
   confirmConfig = signal({
     isOpen: false,
     title: '',
@@ -34,6 +36,14 @@ export class OrdenAtencionComponent {
 
   private mismoBarbero(a?: string, b?: string): boolean {
     return (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
+  }
+
+  toggleLiberaciones() {
+    const nuevoEstado = !this.isLiberacionesOpen();
+    this.isLiberacionesOpen.set(nuevoEstado);
+    if (nuevoEstado) {
+      this.staffService.marcarLiberacionesLeidas();
+    }
   }
 
   barberosOrdenados = computed(() => {
@@ -59,9 +69,9 @@ export class OrdenAtencionComponent {
         const timeB = b.ultima_vez_disponible
           ? new Date(b.ultima_vez_disponible).getTime()
           : 0;
-        return timeA - timeB;
+        if (timeA !== timeB) return timeA - timeB;
       }
-      return 0;
+      return (a.id || 0) - (b.id || 0);
     });
   });
 
@@ -69,6 +79,11 @@ export class OrdenAtencionComponent {
     const target = event.target as HTMLSelectElement;
     const nuevoEstado = target.value as 'disponible' | 'ocupado' | 'pausa' | 'descanso';
     const barbero = this.staffService.empleados().find(e => e.id === id);
+
+    // Evita reiniciar la hora de cola si ya estaba en ese mismo estado
+    if ((barbero?.estado_asistencia || 'descanso') === nuevoEstado) {
+      return;
+    }
 
     const tieneCorteActivo = this.turnosService
       .turnos()

@@ -26,24 +26,38 @@ export class CobrosComponent implements OnInit, OnDestroy {
   private supabase = inject(SupabaseService);
   private clientesService = inject(ClientesService);
 
-  barberos = computed(() => this.staffService.empleados().filter(e => e.rol === 'barbero' && e.activo));
+  barberos = computed(() =>
+    this.staffService.empleados().filter(e => e.rol === 'barbero' && e.activo)
+  );
   servicios = this.catalogoService.servicios;
   esAdmin = signal<boolean>(false);
   isProcesandoCobro = signal<boolean>(false);
-  private mismoBarbero(a?: string, b?: string): boolean {
-    return (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
-  }
   clienteAsociado = signal<any>(null);
 
   hoyStr = signal<string>(this.formatDateToDDMMYYYY(new Date()));
 
   searchTerm = signal<string>('');
-  searchBarbero = signal<string>(''); 
+  searchBarbero = signal<string>('');
   currentPage = signal<number>(1);
   pageSize = 10;
 
   now = signal(Date.now());
   intervalId: any;
+
+  private mismoBarbero(a?: string, b?: string): boolean {
+    return (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
+  }
+
+  private tieneOtroCorteEnCurso(nombreBarbero: string, excluirTurnoId: number): boolean {
+    return this.turnosService
+      .turnos()
+      .some(
+        t =>
+          t.id !== excluirTurnoId &&
+          this.mismoBarbero(t.barbero, nombreBarbero) &&
+          t.estado === 'in_progress'
+      );
+  }
 
   async ngOnInit() {
     this.intervalId = setInterval(() => {
@@ -71,7 +85,13 @@ export class CobrosComponent implements OnInit, OnDestroy {
 
   private parseDateStr(fechaStr: string) {
     const match = fechaStr.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-    if (match) return { day: match[1].padStart(2, '0'), month: match[2].padStart(2, '0'), year: match[3] };
+    if (match) {
+      return {
+        day: match[1].padStart(2, '0'),
+        month: match[2].padStart(2, '0'),
+        year: match[3],
+      };
+    }
     return null;
   }
 
@@ -84,22 +104,24 @@ export class CobrosComponent implements OnInit, OnDestroy {
   private getValorFecha(fechaStr: string): number {
     const d = this.parseDateStr(fechaStr);
     if (!d) return 0;
-    return parseInt(`${d.year}${d.month}${d.day}`);
+    return parseInt(`${d.year}${d.month}${d.day}`, 10);
   }
 
   private obtenerMinutosDesdeFecha(fechaStr: string): number {
     if (!fechaStr) return 0;
-    const timePart = fechaStr.includes(',') ? fechaStr.split(',')[1].trim() : fechaStr.split(' ')[1]?.trim() || '';
+    const timePart = fechaStr.includes(',')
+      ? fechaStr.split(',')[1].trim()
+      : fechaStr.split(' ')[1]?.trim() || '';
     const match = timePart.match(/(\d{1,2}):(\d{2})/);
     if (!match) return 0;
-    
+
     let hours = parseInt(match[1], 10);
     const minutes = parseInt(match[2], 10);
-    
+
     if (timePart.toLowerCase().includes('p') && hours < 12) hours += 12;
     if (timePart.toLowerCase().includes('a') && hours === 12) hours = 0;
-    
-    return (hours * 60) + minutes;
+
+    return hours * 60 + minutes;
   }
 
   barberoSeleccionadoParaCobro = signal<string>('');
@@ -108,23 +130,27 @@ export class CobrosComponent implements OnInit, OnDestroy {
     const hoyVal = this.getValorFecha(this.hoyStr());
     const filtrados = this.turnosService.turnos().filter(t => {
       const turnoVal = this.getValorFecha(t.fecha);
-      if (turnoVal > hoyVal) return false; 
-      return (t.estado === 'pending' || t.estado === 'in_progress' || t.estado === 'finished');
+      if (turnoVal > hoyVal) return false;
+      return (
+        t.estado === 'pending' ||
+        t.estado === 'in_progress' ||
+        t.estado === 'finished'
+      );
     });
 
     return filtrados.sort((a, b) => {
       const getPriority = (estado: string) => {
-        if (estado === 'finished') return 1; 
+        if (estado === 'finished') return 1;
         if (estado === 'in_progress') return 2;
         if (estado === 'pending') return 3;
         return 4;
       };
-      
+
       const pA = getPriority(a.estado);
       const pB = getPriority(b.estado);
-      
+
       if (pA !== pB) return pA - pB;
-      return a.id - b.id; 
+      return a.id - b.id;
     });
   });
 
@@ -132,49 +158,50 @@ export class CobrosComponent implements OnInit, OnDestroy {
     const filtro = this.barberoSeleccionadoParaCobro();
     const todos = this.turnosParaCobrar();
     if (!filtro) return todos;
-    return todos.filter(t => t.barbero === filtro);
+    return todos.filter(t => this.mismoBarbero(t.barbero, filtro));
   });
 
   turnosLista = computed(() => {
     const hoyVal = this.getValorFecha(this.hoyStr());
-    
+
     const filtrados = this.turnosService.turnos().filter(t => {
       const turnoVal = this.getValorFecha(t.fecha);
-      if (turnoVal > hoyVal) return false; 
-      if (turnoVal === hoyVal) return true; 
-      return (t.estado === 'pending' || t.estado === 'in_progress' || t.estado === 'finished');
+      if (turnoVal > hoyVal) return false;
+      if (turnoVal === hoyVal) return true;
+      return (
+        t.estado === 'pending' ||
+        t.estado === 'in_progress' ||
+        t.estado === 'finished'
+      );
     });
 
     return filtrados.sort((a, b) => {
       const getPriority = (estado: string) => {
-        if (estado === 'finished') return 1;    
-        if (estado === 'in_progress') return 2; 
-        if (estado === 'pending') return 3;     
-        if (estado === 'completed') return 4;   
-        return 5;                               
+        if (estado === 'finished') return 1;
+        if (estado === 'in_progress') return 2;
+        if (estado === 'pending') return 3;
+        if (estado === 'completed') return 4;
+        return 5;
       };
-      
+
       const pA = getPriority(a.estado);
       const pB = getPriority(b.estado);
-      
+
       if (pA !== pB) return pA - pB;
-      
-      // --- CORRECCIÓN: ORDENAMIENTO CRONOLÓGICO REAL ---
+
       const valDiaA = this.getValorFecha(a.fecha);
       const valDiaB = this.getValorFecha(b.fecha);
       const minA = this.obtenerMinutosDesdeFecha(a.fecha);
       const minB = this.obtenerMinutosDesdeFecha(b.fecha);
 
       if (a.estado === 'completed' || a.estado === 'annulled') {
-        // Los completados/anulados: El más reciente arriba (Descendente)
         if (valDiaA !== valDiaB) return valDiaB - valDiaA;
         if (minA !== minB) return minB - minA;
-        return b.id - a.id; // Desempate por ID si tienen exactamente el mismo minuto
+        return b.id - a.id;
       } else {
-        // Los pendientes/en_curso: El más antiguo arriba (Ascendente para atenderlos primero)
         if (valDiaA !== valDiaB) return valDiaA - valDiaB;
         if (minA !== minB) return minA - minB;
-        return a.id - b.id; 
+        return a.id - b.id;
       }
     });
   });
@@ -184,8 +211,16 @@ export class CobrosComponent implements OnInit, OnDestroy {
     const barberoFiltro = this.searchBarbero();
     let lista = this.turnosLista();
 
-    if (barberoFiltro) lista = lista.filter(t => t.barbero === barberoFiltro);
-    if (term) lista = lista.filter(t => t.cliente?.toLowerCase().includes(term) || t.servicio?.toLowerCase().includes(term));
+    if (barberoFiltro) {
+      lista = lista.filter(t => this.mismoBarbero(t.barbero, barberoFiltro));
+    }
+    if (term) {
+      lista = lista.filter(
+        t =>
+          t.cliente?.toLowerCase().includes(term) ||
+          t.servicio?.toLowerCase().includes(term)
+      );
+    }
     return lista;
   });
 
@@ -194,7 +229,9 @@ export class CobrosComponent implements OnInit, OnDestroy {
     return this.turnosFiltradosBusqueda().slice(startIndex, startIndex + this.pageSize);
   });
 
-  totalPages = computed(() => Math.ceil(this.turnosFiltradosBusqueda().length / this.pageSize) || 1);
+  totalPages = computed(
+    () => Math.ceil(this.turnosFiltradosBusqueda().length / this.pageSize) || 1
+  );
 
   onSearchChange(event: Event) {
     const target = event.target as HTMLInputElement;
@@ -208,8 +245,13 @@ export class CobrosComponent implements OnInit, OnDestroy {
     this.currentPage.set(1);
   }
 
-  nextPage() { if (this.currentPage() < this.totalPages()) this.currentPage.update(p => p + 1); }
-  prevPage() { if (this.currentPage() > 1) this.currentPage.update(p => p - 1); }
+  nextPage() {
+    if (this.currentPage() < this.totalPages()) this.currentPage.update(p => p + 1);
+  }
+
+  prevPage() {
+    if (this.currentPage() > 1) this.currentPage.update(p => p - 1);
+  }
 
   getDuracionServicio(nombreServicio: string): number {
     const srv = this.servicios().find(s => s.nombre === nombreServicio);
@@ -220,28 +262,32 @@ export class CobrosComponent implements OnInit, OnDestroy {
     if (turno.estado !== 'in_progress' || !turno.horaInicio) return 0;
     const duracionMinutos = this.getDuracionServicio(turno.servicio);
     const inicioMs = new Date(turno.horaInicio).getTime();
+    if (isNaN(inicioMs)) return 0;
+
     const transcurridoMin = (this.now() - inicioMs) / 60000;
-    let prog = (transcurridoMin / duracionMinutos) * 100;
+    const prog = (transcurridoMin / duracionMinutos) * 100;
     return Math.min(Math.max(prog, 0), 100);
   }
 
   getTiempoRestante(turno: any): string {
     if (turno.estado !== 'in_progress' || !turno.horaInicio) return '';
     const duracionMinutos = this.getDuracionServicio(turno.servicio);
-    const transcurridoMin = (this.now() - new Date(turno.horaInicio).getTime()) / 60000;
+    const inicioMs = new Date(turno.horaInicio).getTime();
+    if (isNaN(inicioMs)) return '';
+
+    const transcurridoMin = (this.now() - inicioMs) / 60000;
     const restante = duracionMinutos - transcurridoMin;
     if (restante > 0) return `Faltan ~${Math.ceil(restante)} min`;
     return `Retrasado ~${Math.ceil(Math.abs(restante))} min`;
   }
 
-  // --- FORMULARIO AMPLIADO PARA PAGO MIXTO ---
   cobroForm = this.fb.nonNullable.group({
-    barberoFiltro: [''], 
+    barberoFiltro: [''],
     turnoId: ['', Validators.required],
     formaPago: ['', Validators.required],
     esPagoMixto: [false],
     formaPago2: [''],
-    montoPago1: [0, [Validators.min(0)]]
+    montoPago1: [0, [Validators.min(0)]],
   });
 
   servicioSeleccionado = signal<string>('');
@@ -252,22 +298,40 @@ export class CobrosComponent implements OnInit, OnDestroy {
 
   isEditModalOpen = signal<boolean>(false);
   editForm = this.fb.nonNullable.group({
-    id: [0], cliente: ['', Validators.required], servicio: ['', Validators.required], barbero: ['', Validators.required], monto: [0, [Validators.required, Validators.min(0)]], metodoPago: ['Yape', Validators.required]
+    id: [0],
+    cliente: ['', Validators.required],
+    servicio: ['', Validators.required],
+    barbero: ['', Validators.required],
+    monto: [0, [Validators.required, Validators.min(0)]],
+    metodoPago: ['Yape', Validators.required],
   });
 
   isEditPendienteModalOpen = signal<boolean>(false);
   editPendienteForm = this.fb.nonNullable.group({
-    id: [0], cliente: ['', Validators.required], servicio: ['', Validators.required], barbero: ['', Validators.required], monto: [0, [Validators.required, Validators.min(0)]]
+    id: [0],
+    cliente: ['', Validators.required],
+    servicio: ['', Validators.required],
+    barbero: ['', Validators.required],
+    monto: [0, [Validators.required, Validators.min(0)]],
   });
 
-  confirmConfig = signal({ isOpen: false, title: '', message: '', type: 'danger' as 'danger' | 'info', confirmText: '', action: () => {} });
+  confirmConfig = signal({
+    isOpen: false,
+    title: '',
+    message: '',
+    type: 'danger' as 'danger' | 'info',
+    confirmText: '',
+    action: () => {},
+  });
 
   constructor() {
     this.cobroForm.get('barberoFiltro')?.valueChanges.subscribe(val => {
       this.barberoSeleccionadoParaCobro.set(val);
       const turnoSeleccionadoId = Number(this.cobroForm.get('turnoId')?.value);
       if (turnoSeleccionadoId) {
-        const turnoValido = this.turnosParaCobrarFiltrados().find(t => t.id === turnoSeleccionadoId);
+        const turnoValido = this.turnosParaCobrarFiltrados().find(
+          t => t.id === turnoSeleccionadoId
+        );
         if (!turnoValido) {
           this.cobroForm.patchValue({ turnoId: '' }, { emitEvent: false });
           this.servicioSeleccionado.set('');
@@ -278,33 +342,40 @@ export class CobrosComponent implements OnInit, OnDestroy {
 
     this.cobroForm.get('turnoId')?.valueChanges.subscribe(id => {
       const turno = this.turnosParaCobrar().find(t => t.id === Number(id));
-      if (turno) { 
-        this.servicioSeleccionado.set(turno.servicio); 
-        this.precioSeleccionado.set(turno.monto); 
-        
-        // NUEVO: Buscar si este cliente está en nuestra base de datos de fidelización
-        const cliente = this.clientesService.clientes().find(c => c.nombre === turno.cliente);
+      if (turno) {
+        this.servicioSeleccionado.set(turno.servicio);
+        this.precioSeleccionado.set(turno.monto);
+
+        const cliente = this.clientesService
+          .clientes()
+          .find(
+            c =>
+              (c.nombre || '').trim().toLowerCase() ===
+              (turno.cliente || '').trim().toLowerCase()
+          );
         this.clienteAsociado.set(cliente || null);
-      } 
-      else { 
-        this.servicioSeleccionado.set(''); 
-        this.precioSeleccionado.set(null); 
+      } else {
+        this.servicioSeleccionado.set('');
+        this.precioSeleccionado.set(null);
         this.clienteAsociado.set(null);
       }
     });
-    
+
     this.editForm.get('servicio')?.valueChanges.subscribe(nombreServicio => {
       const servicioObj = this.servicios().find(s => s.nombre === nombreServicio);
-      if (servicioObj) this.editForm.patchValue({ monto: servicioObj.precio }, { emitEvent: false });
+      if (servicioObj) {
+        this.editForm.patchValue({ monto: servicioObj.precio }, { emitEvent: false });
+      }
     });
-    
+
     this.editPendienteForm.get('servicio')?.valueChanges.subscribe(nombreServicio => {
       const servicioObj = this.servicios().find(s => s.nombre === nombreServicio);
-      if (servicioObj) this.editPendienteForm.patchValue({ monto: servicioObj.precio }, { emitEvent: false });
+      if (servicioObj) {
+        this.editPendienteForm.patchValue({ monto: servicioObj.precio }, { emitEvent: false });
+      }
     });
   }
 
-  // Calcula automáticamente lo que falta pagar en base al total y lo que se puso en el input 1
   getMontoRestante(): number {
     const total = this.precioSeleccionado() || 0;
     const pagado1 = this.cobroForm.get('montoPago1')?.value || 0;
@@ -317,7 +388,10 @@ export class CobrosComponent implements OnInit, OnDestroy {
     if (!turno) return;
 
     const tieneEnCurso = this.turnosService.turnos().some(
-      t => this.mismoBarbero(t.barbero, turno.barbero) && t.estado === 'in_progress' && t.id !== id
+      t =>
+        this.mismoBarbero(t.barbero, turno.barbero) &&
+        t.estado === 'in_progress' &&
+        t.id !== id
     );
 
     const ejecutarInicio = async () => {
@@ -326,9 +400,17 @@ export class CobrosComponent implements OnInit, OnDestroy {
           estado: 'in_progress',
           horaInicio: new Date().toISOString(),
         });
-        const barberoObj = this.staffService.empleados().find(e => this.mismoBarbero(e.nombre, turno.barbero));
+        const barberoObj = this.staffService
+          .empleados()
+          .find(e => this.mismoBarbero(e.nombre, turno.barbero));
         if (barberoObj) {
-          await this.staffService.actualizarEmpleado(barberoObj.id, { estado_asistencia: 'ocupado' });
+          try {
+            await this.staffService.actualizarEmpleado(barberoObj.id, {
+              estado_asistencia: 'ocupado',
+            });
+          } catch (errEstado) {
+            console.warn('Turno iniciado, pero no se pudo actualizar estado del barbero:', errEstado);
+          }
         }
         this.toastService.show(`Servicio de ${turno.barbero} iniciado.`, 'success');
       } catch (error) {
@@ -365,7 +447,10 @@ export class CobrosComponent implements OnInit, OnDestroy {
 
     if (formVals.esPagoMixto) {
       if (!formVals.formaPago || !formVals.formaPago2 || formVals.montoPago1 <= 0) {
-        this.toastService.show('Complete todos los métodos y montos para el pago dividido', 'error');
+        this.toastService.show(
+          'Complete todos los métodos y montos para el pago dividido',
+          'error'
+        );
         return;
       }
       const monto2 = this.getMontoRestante();
@@ -374,12 +459,13 @@ export class CobrosComponent implements OnInit, OnDestroy {
 
     const turnoId = Number(formVals.turnoId);
     const turno = this.turnosService.turnos().find(t => t.id === turnoId);
+    const estadoPrevio = turno?.estado;
     this.isProcesandoCobro.set(true);
 
     try {
       const fechaActual = new Date().toLocaleString('es-PE');
 
-      // Único UPDATE controlado (con timeout, chequeo offline y recarga segura)
+      // Único UPDATE controlado (evita doble auditoría)
       await this.turnosService.actualizarTurno(turnoId, {
         estado: 'completed',
         fecha: fechaActual,
@@ -392,24 +478,46 @@ export class CobrosComponent implements OnInit, OnDestroy {
         const visitas = clienteAsoc.visitas_totales || 0;
 
         if (puntos >= 5) {
-          this.toastService.show(`¡Corte gratis canjeado para ${clienteAsoc.nombre}! Sellos reiniciados.`, 'success');
+          this.toastService.show(
+            `¡Corte gratis canjeado para ${clienteAsoc.nombre}! Sellos reiniciados.`,
+            'success'
+          );
         } else {
-          this.toastService.show(`Genial, ${clienteAsoc.nombre} ahora tiene ${puntos + 1} sello(s).`, 'success');
+          this.toastService.show(
+            `Genial, ${clienteAsoc.nombre} ahora tiene ${puntos + 1} sello(s).`,
+            'success'
+          );
         }
         this.clientesService.registrarVisitaYSumarPuntos(clienteAsoc.id, puntos, visitas);
       }
 
-      if (turno && turno.barbero) {
-        const barberoObj = this.staffService.empleados().find(e => this.mismoBarbero(e.nombre, turno.barbero));
+      // Solo libera si se cobró directo desde 'in_progress' y no tiene otro corte activo.
+      // Si ya estaba 'finished', conserva su posición original en la fila.
+      if (
+        turno &&
+        turno.barbero &&
+        estadoPrevio === 'in_progress' &&
+        !this.tieneOtroCorteEnCurso(turno.barbero, turnoId)
+      ) {
+        const barberoObj = this.staffService
+          .empleados()
+          .find(e => this.mismoBarbero(e.nombre, turno.barbero));
         if (barberoObj) {
-          await this.staffService.actualizarEmpleado(barberoObj.id, {
-            estado_asistencia: 'disponible',
-            ultima_vez_disponible: new Date().toISOString(),
-          });
+          try {
+            await this.staffService.actualizarEmpleado(barberoObj.id, {
+              estado_asistencia: 'disponible',
+              ultima_vez_disponible: new Date().toISOString(),
+            });
+          } catch (errEstado) {
+            console.warn('Cobro guardado, pero no se pudo liberar al barbero:', errEstado);
+          }
         }
       }
 
-      this.toastService.show('Servicio cobrado y guardado en la nube correctamente', 'success');
+      this.toastService.show(
+        'Servicio cobrado y guardado en la nube correctamente',
+        'success'
+      );
       this.cobroForm.reset({
         barberoFiltro: '',
         turnoId: '',
@@ -424,35 +532,59 @@ export class CobrosComponent implements OnInit, OnDestroy {
     } catch (error: any) {
       console.error('Error de red al cobrar:', error);
       if (error?.message === 'OFFLINE' || error?.message === 'TIMEOUT') {
-        this.toastService.show('Microcorte de internet. Verifica tu conexión e intenta de nuevo.', 'error');
+        this.toastService.show(
+          'Microcorte de internet. Verifica tu conexión e intenta de nuevo.',
+          'error'
+        );
       } else {
-        this.toastService.show('Error de conexión: El cobro no se guardó en la nube.', 'error');
+        this.toastService.show(
+          'Error de conexión: El cobro no se guardó en la nube.',
+          'error'
+        );
       }
     } finally {
       this.isProcesandoCobro.set(false);
     }
   }
-  
 
   verDetalle(id: number) {
     const cobro = this.turnosLista().find(c => c.id === id);
-    if (cobro) { this.detalleSeleccionado.set(cobro); this.isDetalleModalOpen.set(true); }
+    if (cobro) {
+      this.detalleSeleccionado.set(cobro);
+      this.isDetalleModalOpen.set(true);
+    }
   }
-  
-  cerrarDetalle() { this.isDetalleModalOpen.set(false); setTimeout(() => this.detalleSeleccionado.set(null), 300); }
+
+  cerrarDetalle() {
+    this.isDetalleModalOpen.set(false);
+    setTimeout(() => this.detalleSeleccionado.set(null), 300);
+  }
 
   abrirModalEditar(id: number) {
     const mov = this.turnosLista().find(m => m.id === id);
     if (!mov) return;
 
     if (mov.estado === 'completed' && !this.esAdmin()) {
-      this.toastService.show('Seguridad: Acción denegada. El ticket ya fue cobrado y está cerrado.', 'error');
+      this.toastService.show(
+        'Seguridad: Acción denegada. El ticket ya fue cobrado y está cerrado.',
+        'error'
+      );
       return;
     }
 
-    if (mov.estado === 'pending' || mov.estado === 'in_progress' || mov.estado === 'finished') {
+    if (
+      mov.estado === 'pending' ||
+      mov.estado === 'in_progress' ||
+      mov.estado === 'finished'
+    ) {
       this.editPendienteForm.patchValue(
-        { id: mov.id, cliente: mov.cliente, servicio: mov.servicio, barbero: mov.barbero, monto: mov.monto },
+        {
+          id: mov.id,
+          cliente: mov.cliente,
+          servicio: mov.servicio,
+          barbero: mov.barbero,
+          monto: mov.monto,
+        },
         { emitEvent: false }
       );
       this.isEditPendienteModalOpen.set(true);
@@ -475,7 +607,16 @@ export class CobrosComponent implements OnInit, OnDestroy {
   abrirModalEditarPendiente(id: number) {
     const turno = this.turnosLista().find(t => t.id === id);
     if (turno) {
-      this.editPendienteForm.patchValue({ id: turno.id, barbero: turno.barbero, cliente: turno.cliente, servicio: turno.servicio, monto: turno.monto }, { emitEvent: false });
+      this.editPendienteForm.patchValue(
+        {
+          id: turno.id,
+          barbero: turno.barbero,
+          cliente: turno.cliente,
+          servicio: turno.servicio,
+          monto: turno.monto,
+        },
+        { emitEvent: false }
+      );
       this.isEditPendienteModalOpen.set(true);
     }
   }
@@ -513,7 +654,10 @@ export class CobrosComponent implements OnInit, OnDestroy {
       this.isEditPendienteModalOpen.set(false);
     } catch (error) {
       console.error('Error actualizando turno:', error);
-      this.toastService.show('Error al guardar actualización. Verifica tu internet.', 'error');
+      this.toastService.show(
+        'Error al guardar actualización. Verifica tu internet.',
+        'error'
+      );
     }
   }
 
@@ -522,7 +666,9 @@ export class CobrosComponent implements OnInit, OnDestroy {
 
     if (
       turno &&
-      (turno.estado === 'in_progress' || turno.estado === 'finished' || turno.estado === 'completed') &&
+      (turno.estado === 'in_progress' ||
+        turno.estado === 'finished' ||
+        turno.estado === 'completed') &&
       !this.esAdmin()
     ) {
       this.toastService.show(
@@ -537,24 +683,41 @@ export class CobrosComponent implements OnInit, OnDestroy {
     this.confirmConfig.set({
       isOpen: true,
       title: esPendiente ? 'Cancelar Turno' : 'Anular Cobro',
-      message: esPendiente ? '¿Es seguro de cancelar este servicio?' : '¿Es seguro de anular este registro?',
+      message: esPendiente
+        ? '¿Es seguro de cancelar este servicio?'
+        : '¿Es seguro de anular este registro?',
       type: 'danger',
       confirmText: esPendiente ? 'Sí, Cancelar' : 'Sí, Anular',
       action: async () => {
         try {
           await this.turnosService.actualizarTurno(id, { estado: 'annulled' });
 
-          if (turno && turno.barbero && (turno.estado === 'in_progress' || turno.estado === 'finished')) {
-            const barberoObj = this.staffService.empleados().find(e => this.mismoBarbero(e.nombre, turno.barbero));
+          // Solo libera si estaba en curso y no tiene otro corte activo
+          if (
+            turno &&
+            turno.barbero &&
+            turno.estado === 'in_progress' &&
+            !this.tieneOtroCorteEnCurso(turno.barbero, id)
+          ) {
+            const barberoObj = this.staffService
+              .empleados()
+              .find(e => this.mismoBarbero(e.nombre, turno.barbero));
             if (barberoObj) {
-              await this.staffService.actualizarEmpleado(barberoObj.id, {
-                estado_asistencia: 'disponible',
-                ultima_vez_disponible: new Date().toISOString(),
-              });
+              try {
+                await this.staffService.actualizarEmpleado(barberoObj.id, {
+                  estado_asistencia: 'disponible',
+                  ultima_vez_disponible: new Date().toISOString(),
+                });
+              } catch (errEstado) {
+                console.warn('Anulación guardada, pero no se pudo liberar al barbero:', errEstado);
+              }
             }
           }
 
-          this.toastService.show(esPendiente ? 'Turno cancelado exitosamente' : 'Cobro anulado exitosamente', 'success');
+          this.toastService.show(
+            esPendiente ? 'Turno cancelado exitosamente' : 'Cobro anulado exitosamente',
+            'success'
+          );
         } catch (error) {
           console.error('Error al anular:', error);
           this.toastService.show('Error al anular. Verifica tu conexión.', 'error');
@@ -567,7 +730,10 @@ export class CobrosComponent implements OnInit, OnDestroy {
 
   restaurarCobro(id: number) {
     if (!this.esAdmin()) {
-      this.toastService.show('Seguridad: Solo el administrador puede restaurar registros anulados.', 'error');
+      this.toastService.show(
+        'Seguridad: Solo el administrador puede restaurar registros anulados.',
+        'error'
+      );
       return;
     }
 
@@ -591,5 +757,7 @@ export class CobrosComponent implements OnInit, OnDestroy {
     });
   }
 
-  cerrarConfirmacion() { this.confirmConfig.update(c => ({ ...c, isOpen: false })); }
+  cerrarConfirmacion() {
+    this.confirmConfig.update(c => ({ ...c, isOpen: false }));
+  }
 }

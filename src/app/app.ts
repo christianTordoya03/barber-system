@@ -1,15 +1,16 @@
-import { Component, inject, effect, OnInit, Optional } from '@angular/core';
+import { Component, inject, effect, OnInit } from '@angular/core';
 import { RouterOutlet } from '@angular/router';
 import { Title } from '@angular/platform-browser';
 import { DOCUMENT } from '@angular/common';
 import { SwUpdate, VersionReadyEvent } from '@angular/service-worker';
 import { filter } from 'rxjs/operators';
 import { SupabaseService } from './core/supabase/supabase';
+import { ToastComponent } from './shared/ui/toast/toast';
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [RouterOutlet],
+  imports: [RouterOutlet, ToastComponent],
   template: `
     @if (!supabase.isOnline()) {
       <div class="fixed top-0 inset-x-0 z-[9999] bg-red-600 text-white text-center text-xs font-semibold py-1.5 px-3 shadow">
@@ -17,6 +18,7 @@ import { SupabaseService } from './core/supabase/supabase';
       </div>
     }
     <router-outlet></router-outlet>
+    <app-toast></app-toast>
   `,
 })
 export class App implements OnInit {
@@ -46,7 +48,6 @@ export class App implements OnInit {
   private configurarActualizacionesPwa() {
     if (!this.swUpdate?.isEnabled) return;
 
-    // Si llega una nueva versión desplegada en producción, activar y recargar
     this.swUpdate.versionUpdates
       .pipe(filter((evt): evt is VersionReadyEvent => evt.type === 'VERSION_READY'))
       .subscribe(async () => {
@@ -54,12 +55,10 @@ export class App implements OnInit {
         window.location.reload();
       });
 
-    // Si el caché del SW se corrompe (chunks viejos), recargar limpio
     this.swUpdate.unrecoverable.subscribe(() => {
       window.location.reload();
     });
 
-    // Revisar actualizaciones al abrir y cada 10 minutos (clave para PCs siempre abiertas)
     this.swUpdate.checkForUpdate().catch(() => {});
     window.setInterval(() => {
       if (navigator.onLine) {
